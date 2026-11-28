@@ -111,7 +111,7 @@ console.log(JSON.stringify({findings}));
         verifyOnly,
       });
     const builtin = { ...config, review: { ...config.review, command: undefined } };
-    pr.body += `\n\n## Codex 审查\n\n第 1 轮（gpt-6.2-sol，high，审到 ${pr.head.sha.slice(0, 12)}）：没有发现问题。\n`;
+    pr.body += `\n\n## Codex 审查\n\n第 1 轮（gpt-6.2-astra，high，审到 ${pr.head.sha.slice(0, 12)}）：没有发现问题。\n`;
     assert.match(((await run(true, builtin)) as { blocked: string }).blocked, /恢复.*审查记录/);
     pr.body = original;
 
@@ -240,32 +240,35 @@ console.log(JSON.stringify({findings}));
     assert.match(rounds()[1].diff, /second/);
     assert.doesNotMatch(rounds()[1].diff, /first/);
     assert.doesNotMatch(rounds()[1].prompt, /这一轮核对/);
-    // A new depth reviews the whole branch afresh, and still with the finding the last round left.
+    // A new reviewer reviews the whole branch afresh, and still with the finding the last round left.
     pr.body = pr.body.replace("处理：", "处理：改了");
     pr.head.sha = commit("third.txt", "third\n");
-    const expandedDepth = { ...config, review: { ...config.review, xhigh: ["feature.txt"] } };
-    assert.deepEqual(await run(true, expandedDepth), { changed: true });
-    await run(false, expandedDepth);
+    const another = { ...config, review: { ...config.review, command: [...config.review.command!, "another"] } };
+    assert.deepEqual(await run(true, another), { changed: true });
+    await run(false, another);
     assert.match(rounds()[2].diff, /first/);
     assert.match(rounds()[2].prompt, /登录没校验/);
-    assert.match(pr.body, /第 3 轮（[^\n]+，xhigh，审到 /);
+    assert.match(pr.body, /第 3 轮（[^\n]+，审到 /);
+    // A path the project always reviews does not change the depth: nothing new to read, nothing new to run.
+    const always = { ...another, review: { ...another.review, xhigh: ["feature.txt"] } };
+    assert.notDeepEqual(await run(true, always), { changed: true });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
 test("a round keeps its credit when the same model reviewed at the same depth, whatever the policy named it", () => {
-  const deep = { name: "codex-deep", model: "gpt-6.2-sol", effort: "xhigh" };
-  const plain = { name: "codex", model: "gpt-6.2-sol", effort: "high" };
-  // An agent's deep reviewer, then nobody declared: the default reviewer raised to xhigh by a deep-review path.
-  assert.ok(reviewCovers({ signature: "codex-deep/gpt-6.2-sol@xhigh", effort: "xhigh" }, [plain], ["xhigh"]));
-  assert.ok(reviewCovers({ signature: "codex/gpt-6.2-sol", effort: "xhigh" }, [deep], ["xhigh"]));
-  assert.ok(!reviewCovers({ signature: "codex/gpt-6.2-sol", effort: "high" }, [plain], ["xhigh"]));
+  const deep = { name: "codex-deep", model: "gpt-6.2-astra", effort: "xhigh" };
+  const plain = { name: "codex", model: "gpt-6.2-astra", effort: "high" };
+  // The same model at the same depth under another name.
+  assert.ok(reviewCovers({ signature: "codex/gpt-6.2-astra@xhigh", effort: "xhigh" }, [deep], ["xhigh"]));
+  assert.ok(reviewCovers({ signature: "codex/gpt-6.2-astra", effort: "xhigh" }, [deep], ["xhigh"]));
+  assert.ok(!reviewCovers({ signature: "codex/gpt-6.2-astra", effort: "high" }, [plain], ["xhigh"]));
   assert.ok(
-    !reviewCovers({ signature: "codex/gpt-6.2-sol", effort: "high" }, [{ ...plain, model: "other" }], ["high"]),
+    !reviewCovers({ signature: "codex/gpt-6.2-astra", effort: "high" }, [{ ...plain, model: "other" }], ["high"]),
   );
   assert.ok(
-    !reviewCovers({ signature: "codex-deep/gpt-6.2-sol@xhigh", effort: "xhigh" }, [deep, deep], ["xhigh", "xhigh"]),
+    !reviewCovers({ signature: "codex-deep/gpt-6.2-astra@xhigh", effort: "xhigh" }, [deep, deep], ["xhigh", "xhigh"]),
   );
   const command = { name: "custom", command: ["node", "review.mjs"] };
   const recorded = { signature: `command/${"0".repeat(64)}`, effort: "high" };

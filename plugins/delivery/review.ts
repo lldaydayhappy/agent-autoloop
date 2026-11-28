@@ -34,7 +34,7 @@ export function parseReview(text: string): Finding[] {
   return value.findings.map(({ level, title, how, text }: any) => ({ level: LEVELS[level], title, how, text }));
 }
 
-export function codexCommand(output: string, effort: string, model = "gpt-6.2-sol") {
+export function codexCommand(output: string, effort: string, model = "gpt-6.2-astra") {
   return [
     "exec",
     "--ignore-user-config",
@@ -59,11 +59,6 @@ export function codexCommand(output: string, effort: string, model = "gpt-6.2-so
     "-",
   ];
 }
-
-const BELOW_XHIGH = ["none", "minimal", "low", "medium", "high"];
-/** The depth a review runs at: the reviewer's own, and no less than xhigh on a path the project reviews in depth. */
-export const depth = (configured = "high", inDepth: boolean) =>
-  inDepth && BELOW_XHIGH.includes(configured) ? "xhigh" : configured;
 
 /** The parent a clean sync with main left the branch's work on. A merge that changed anything, or of another branch, is the author's. */
 function beforeSync(bare: string, main: string, head: string) {
@@ -159,12 +154,12 @@ function scope(bare: string, main: string, head: string, config: Settings, since
   return {
     base,
     needsReview: paths.length > 0 && !internalOnly,
-    inDepth: paths.some((path) => matches(path, config.review.xhigh)),
+    mustReview: paths.some((path) => matches(path, config.review.xhigh)),
   };
 }
 
 /** Tests get a light read: whether they test what they claim to. A project's guard tests, and anything on a path it
- * reviews in depth or in its workflows, are read like code. */
+ * always reviews or in its workflows, are read like code. */
 const isTest = (path: string, config: Settings) =>
   !/(^|\/)guard-[^/]*$/.test(path) &&
   !path.startsWith(".github/") &&
@@ -181,7 +176,7 @@ const SHARED_RULES =
   "每条都写清在这个项目现在的人数和用法下它怎么发生，说不出怎么发生的不报，不报风格。" +
   "同一类问题报成一条，写清这一类是什么，并列出改动里所有同类的位置，让作者一次修全。\n" +
   "changes.txt 里「# 测试」一节只看测试是不是真在测它声称测的东西，不逐行挑问题，不因测试代码报挡上线；" +
-  "文件名以 guard- 开头的测试（项目的守卫）、深审路径和工作流里的测试放在「# 正式代码」一节，照常审。\n\n";
+  "文件名以 guard- 开头的测试（项目的守卫）、必审路径和工作流里的测试放在「# 正式代码」一节，照常审。\n\n";
 
 const ANSWER =
   '只返回 JSON：{"findings":[{"level":"挡上线或建议","title":"文件:行号和问题","how":"在这个项目现在的人数和用法下它怎么发生","text":"后果，和同类的其他位置"}]}。没有问题返回 {"findings":[]}。';
@@ -352,13 +347,12 @@ export async function reviewDelivery(
     return current.rounds.length || current.unhandled.length ? unhandled(current) : { docsOnly: true };
   const agents = policy?.agents ?? config.review.agents;
   const agent = Object.keys(agents).length ? declaredAgent(bare, main, head, pr.number, trusted, statuses) : null;
-  const required = changed.inDepth || pr.labels.some((label: any) => label.name === "deliver-review");
+  const required = changed.mustReview || pr.labels.some((label: any) => label.name === "deliver-review");
   const reviewers = selectReview(config, agent, required, policy);
   if (!reviewers.length) return current.unhandled.length ? unhandled(current) : { exempt: agent! };
 
   const signature = reviewSignature(reviewers);
-  const efforts = reviewers.map((reviewer) => depth(reviewer.effort, changed.inDepth));
-  // The signed round also records effective depth. Expanding xhigh on main can change it without a new PR commit.
+  const efforts = reviewers.map((reviewer) => reviewer.effort ?? "high");
   const previous = latestRound && reviewCovers(latestRound, reviewers, efforts) ? latestRound : undefined;
   let since: string | undefined;
   if (previous) {
