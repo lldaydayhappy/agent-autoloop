@@ -8,7 +8,7 @@ import { AGENT, git, matches, PLAIN_FILE_MODES, type Reviewer, type Settings } f
 import { inTheApp } from "../codex/agent.ts";
 import { findProgram, tail } from "../../worker/agents.ts";
 import { reviewCovers, reviewSignature, selectReview, type SharedPolicy } from "./review-policy.ts";
-import { ledger, OWNER, renderRound, stalled } from "./review-ledger.ts";
+import { ledger, renderRound, stalled } from "./review-ledger.ts";
 
 export { readSharedPolicy, selectReview, sharedPolicy, type SharedPolicy } from "./review-policy.ts";
 
@@ -111,9 +111,6 @@ export function declaredAgent(
   const agent = declared(bare, main, head, `delivery-agent/${number}`, trusted, statuses)?.description ?? "";
   return AGENT.test(agent) ? agent : null;
 }
-
-/** The owner's word on a change two rounds of review couldn't settle, recorded by a trusted account. */
-export const ownerContext = (number: number) => `delivery-owner/${number}`;
 
 const OCTOPUS = {
   title: "这个 PR 含章鱼合并，审查看不到它带来的改动",
@@ -325,10 +322,9 @@ export async function reviewDelivery(
   const current = ledger(pr.body);
   const latestRound = current.rounds.at(-1);
   const headProofs = trustedProofs(options, pr.number, head);
-  let proof: any;
   if (latestRound) {
     const proofs = latestRound.head === head ? headProofs : trustedProofs(options, pr.number, latestRound.head);
-    proof = proofs.get(proofContext(pr.number, latestRound));
+    const proof = proofs.get(proofContext(pr.number, latestRound));
     if (proof?.description !== latestRound.digest || !["pending", "success"].includes(proof.state)) return restore;
     if (proof.state === "pending") await writeProof(options, pr.number, latestRound, "success");
   }
@@ -336,11 +332,12 @@ export async function reviewDelivery(
     if (proof.state === "success" && Number(context.split("/").at(-1)) > (latestRound?.number ?? 0)) return restore;
   }
   const trusted = policy?.trusted_submitters ?? config.review.trusted;
-  if (latestRound && stalled(current)) {
-    // Only a decision made after the second round's findings were recorded can settle them.
-    const decision = declared(bare, main, head, ownerContext(pr.number), trusted, statuses);
-    if (decision && Date.parse(decision.created_at) > Date.parse(proof.created_at)) return unhandled(current);
-    return { blocked: owner(latestRound) };
+  // Rewinding to a commit before the second round isn't a fix: that one is reviewed again in full.
+  const rewound = !!latestRound && stalled(current) && !descends(bare, latestRound.head, head);
+  if (latestRound && stalled(current) && !rewound) {
+    // Two rounds in a row found blocking problems: there is no third. A newer commit with every finding answered goes on.
+    if (latestRound.head === head) return { blocked: AGAIN };
+    return unhandled(current);
   }
   const changed = scope(bare, main, head, config);
   if (!changed.needsReview)
@@ -353,7 +350,7 @@ export async function reviewDelivery(
 
   const signature = reviewSignature(reviewers);
   const efforts = reviewers.map((reviewer) => reviewer.effort ?? "high");
-  const previous = latestRound && reviewCovers(latestRound, reviewers, efforts) ? latestRound : undefined;
+  const previous = !rewound && latestRound && reviewCovers(latestRound, reviewers, efforts) ? latestRound : undefined;
   let since: string | undefined;
   if (previous) {
     try {
@@ -367,8 +364,7 @@ export async function reviewDelivery(
   if (!outstanding.needsReview) {
     if (!latestRound?.blocking || current.unhandled.length) return unhandled(current);
     // The very commit the findings were on is never reviewed again: a second look could simply miss them.
-    if (latestRound.head === head)
-      return { blocked: "这个提交审查发现过挡上线的问题，修复或写明理由后推新提交再交付。" };
+    if (latestRound.head === head) return { blocked: AGAIN };
     // Nothing new to read, but blocking findings answered (fixed in docs, or kept with a reason): the next round checks
     // them against the whole change, so writing 处理 alone never lets one through.
     outstanding = changed;
@@ -413,11 +409,16 @@ export async function reviewDelivery(
   }
   await writeProof(options, pr.number, round, "success");
   const blocking = found.filter((finding) => finding.level === "block");
-  if (blocking.length && latestRound?.blocking) return { blocked: owner(round) };
   return blocking.length ? blocking : unhandled(latestLedger);
 }
 
-function owner(round: Round) {
-  // The owner reads this in a notice: what to decide, not how to record it (the review record says that).
-  return `${OWNER}（第 ${round.number} 轮）。请一句话定：放行，还是照审查意见改。`;
+function descends(bare: string, ancestor: string, head: string) {
+  try {
+    git(bare, "merge-base", "--is-ancestor", ancestor, head);
+    return true;
+  } catch {
+    return false; // not an ancestor, or no longer fetched at all
+  }
 }
+
+const AGAIN = "这个提交审查发现过挡上线的问题，修复或写明理由后推新提交再交付。";

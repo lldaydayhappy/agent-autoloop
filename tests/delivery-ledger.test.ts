@@ -2,8 +2,8 @@
 // same commit or ignores a finding, a new commit is reviewed with the whole branch, a forged description grants a review,
 // an expanded deep-review path reuses an ordinary review, a suggestion holds the change back or needs a 处理 line, a
 // clean sync lets an unfixed blocking finding through, the round after a blocking one looks for new edge cases instead
-// of checking that finding, a third round runs instead of waiting for the owner, an owner decision written by an
-// untrusted account or before the second round's findings counts, a whole-branch review forgets the last round's findings, and a reviewer renamed by the policy (an agent's deep reviewer, or the default raised to the
+// of checking that finding, a third round runs after two blocking ones, the commit the second round's findings were on
+// goes through, a newer commit waits on someone instead of going on once its findings are answered, a whole-branch review forgets the last round's findings, and a reviewer renamed by the policy (an agent's deep reviewer, or the default raised to the
 // same depth) reviews the whole branch again.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -41,7 +41,7 @@ test("a shared policy is read from main and can ask the same reviewer twice", as
   );
 });
 
-test("the description holds the review across retries; only blocking findings return the change, and two rounds hand it to the owner", async () => {
+test("the description holds the review across retries; only blocking findings return the change, and after two rounds a newer answered commit goes on unreviewed", async () => {
   const root = mkdtempSync(join(tmpdir(), "agent-autoloop-ledger-"));
   try {
     const repo = join(root, "repo");
@@ -138,37 +138,31 @@ console.log(JSON.stringify({findings}));
     // Round 2 only checks the blocking finding against the final change since round 1.
     commit("feature.txt", "bad change\n");
     pr.head.sha = commit("fix.txt", "still bad change\n");
-    // One round isn't the owner's to settle: a decision written now doesn't skip the check.
-    const early = pr.head.sha;
-    states.set(early, [
-      { context: "delivery-owner/7", state: "success", description: "放行", creator: { id: 1 }, created_at: at() },
-    ]);
     assert.deepEqual(await run(true), { changed: true });
-    assert.match(((await run()) as { blocked: string }).blocked, /两轮.*负责人/);
+    assert.equal(((await run()) as unknown[]).length, 1);
     const second = rounds()[1];
     assert.doesNotMatch(second.diff, /^\+bad change/m);
     assert.match(second.diff, /still bad change/);
     assert.match(second.prompt, /这一轮核对/);
     assert.match(second.prompt, /有问题/);
-    assert.match(pr.body, /第 2 轮[^\n]+挡上线 1 条，建议 0 条。\n\n已经审了两轮/);
+    assert.match(pr.body, /第 2 轮[^\n]+挡上线 1 条，建议 0 条。\n\n已经审了两轮[^\n]+不再审第三轮/);
+    assert.doesNotMatch(pr.body, /负责人|delivery-owner/);
 
-    // A decision written before the second round didn't see its findings.
-    pr.body = pr.body.replace(/处理：$/m, "处理：等负责人");
-    assert.match(((await run()) as { blocked: string }).blocked, /两轮.*负责人/);
+    // No third round and no one to ask: the commit the findings were on still never goes through.
+    pr.body = pr.body.replace(/处理：$/m, "处理：改了");
+    assert.match(((await run()) as { blocked: string }).blocked, /推新提交/);
 
-    // No third round: a new commit waits for the owner, whose decision only counts from a trusted account.
+    // Going back to a commit from before the second round is no fix: it is reviewed again in full.
+    const secondHead = pr.head.sha;
+    pr.head.sha = execFileSync("git", ["rev-parse", `${secondHead}~2`], { cwd: repo, encoding: "utf8" }).trim();
+    assert.deepEqual(await run(true), { changed: true });
+    pr.head.sha = secondHead;
+
+    // A newer commit goes on once every finding is answered, without another review.
     pr.head.sha = commit("later.txt", "another try\n");
-    assert.match(((await run()) as { blocked: string }).blocked, /两轮.*负责人/);
-    const owner = (id: number) => ({
-      context: "delivery-owner/7",
-      state: "success",
-      description: "放行",
-      creator: { id },
-      created_at: at(),
-    });
-    states.set(pr.head.sha, [owner(2), ...(states.get(pr.head.sha) ?? [])]);
-    assert.match(((await run()) as { blocked: string }).blocked, /两轮.*负责人/);
-    states.set(pr.head.sha, [owner(1), ...(states.get(pr.head.sha) ?? [])]);
+    pr.body = pr.body.replace(/处理：改了$/m, "处理：");
+    assert.match(((await run()) as { blocked: string }).blocked, /第 2 条还没有处理/);
+    pr.body = pr.body.replace(/处理：$/m, "处理：改了");
     assert.deepEqual(await run(true), []);
     assert.deepEqual(await run(), []);
     assert.equal(rounds().length, 2);
@@ -342,7 +336,7 @@ console.log(JSON.stringify({findings}));
     assert.equal(((await run()) as unknown[]).length, 1);
     pr.body = pr.body.replace("处理：", "处理：不改，理由见文档");
     pr.head.sha = commit("docs/why.md", "为什么不改\n");
-    assert.match(((await run()) as { blocked: string }).blocked, /两轮.*负责人/);
+    assert.equal(((await run()) as unknown[]).length, 1);
     const second = readFileSync(reviewed, "utf8")
       .trim()
       .split("\n")
