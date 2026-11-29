@@ -34,7 +34,7 @@ export function parseReview(text: string): Finding[] {
   return value.findings.map(({ level, title, how, text }: any) => ({ level: LEVELS[level], title, how, text }));
 }
 
-export function codexCommand(output: string, effort: string, model = "gpt-6.2-astra") {
+export function codexCommand(output: string, effort: string, model = "gpt-6.2-sol") {
   return [
     "exec",
     "--ignore-user-config",

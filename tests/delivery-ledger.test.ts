@@ -111,7 +111,7 @@ console.log(JSON.stringify({findings}));
         verifyOnly,
       });
     const builtin = { ...config, review: { ...config.review, command: undefined } };
-    pr.body += `\n\n## Codex 审查\n\n第 1 轮（gpt-6.2-astra，high，审到 ${pr.head.sha.slice(0, 12)}）：没有发现问题。\n`;
+    pr.body += `\n\n## Codex 审查\n\n第 1 轮（gpt-6.2-sol，high，审到 ${pr.head.sha.slice(0, 12)}）：没有发现问题。\n`;
     assert.match(((await run(true, builtin)) as { blocked: string }).blocked, /恢复.*审查记录/);
     pr.body = original;
 
@@ -255,17 +255,17 @@ console.log(JSON.stringify({findings}));
 });
 
 test("a round keeps its credit when the same model reviewed at the same depth, whatever the policy named it", () => {
-  const deep = { name: "codex-deep", model: "gpt-6.2-astra", effort: "xhigh" };
-  const plain = { name: "codex", model: "gpt-6.2-astra", effort: "high" };
+  const deep = { name: "codex-deep", model: "gpt-6.2-sol", effort: "xhigh" };
+  const plain = { name: "codex", model: "gpt-6.2-sol", effort: "high" };
   // The same model at the same depth under another name.
-  assert.ok(reviewCovers({ signature: "codex/gpt-6.2-astra@xhigh", effort: "xhigh" }, [deep], ["xhigh"]));
-  assert.ok(reviewCovers({ signature: "codex/gpt-6.2-astra", effort: "xhigh" }, [deep], ["xhigh"]));
-  assert.ok(!reviewCovers({ signature: "codex/gpt-6.2-astra", effort: "high" }, [plain], ["xhigh"]));
+  assert.ok(reviewCovers({ signature: "codex/gpt-6.2-sol@xhigh", effort: "xhigh" }, [deep], ["xhigh"]));
+  assert.ok(reviewCovers({ signature: "codex/gpt-6.2-sol", effort: "xhigh" }, [deep], ["xhigh"]));
+  assert.ok(!reviewCovers({ signature: "codex/gpt-6.2-sol", effort: "high" }, [plain], ["xhigh"]));
   assert.ok(
-    !reviewCovers({ signature: "codex/gpt-6.2-astra", effort: "high" }, [{ ...plain, model: "other" }], ["high"]),
+    !reviewCovers({ signature: "codex/gpt-6.2-sol", effort: "high" }, [{ ...plain, model: "other" }], ["high"]),
   );
   assert.ok(
-    !reviewCovers({ signature: "codex-deep/gpt-6.2-astra@xhigh", effort: "xhigh" }, [deep, deep], ["xhigh", "xhigh"]),
+    !reviewCovers({ signature: "codex-deep/gpt-6.2-sol@xhigh", effort: "xhigh" }, [deep, deep], ["xhigh", "xhigh"]),
   );
   const command = { name: "custom", command: ["node", "review.mjs"] };
   const recorded = { signature: `command/${"0".repeat(64)}`, effort: "high" };
