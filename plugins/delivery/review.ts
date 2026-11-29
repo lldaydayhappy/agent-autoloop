@@ -340,11 +340,12 @@ export async function reviewDelivery(
     return unhandled(current);
   }
   const changed = scope(bare, main, head, config);
-  if (!changed.needsReview)
+  if (!changed.needsReview && !rewound)
     return current.rounds.length || current.unhandled.length ? unhandled(current) : { docsOnly: true };
   const agents = policy?.agents ?? config.review.agents;
   const agent = Object.keys(agents).length ? declaredAgent(bare, main, head, pr.number, trusted, statuses) : null;
-  const required = changed.mustReview || pr.labels.some((label: any) => label.name === "deliver-review");
+  // A rewound branch is never exempt: whatever it now holds, the findings it may bring back get checked.
+  const required = rewound || changed.mustReview || pr.labels.some((label: any) => label.name === "deliver-review");
   const reviewers = selectReview(config, agent, required, policy);
   if (!reviewers.length) return current.unhandled.length ? unhandled(current) : { exempt: agent! };
 

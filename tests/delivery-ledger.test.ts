@@ -156,6 +156,9 @@ console.log(JSON.stringify({findings}));
     const secondHead = pr.head.sha;
     pr.head.sha = execFileSync("git", ["rev-parse", `${secondHead}~2`], { cwd: repo, encoding: "utf8" }).trim();
     assert.deepEqual(await run(true), { changed: true });
+    // Nor is going back to something that would otherwise need no review at all.
+    pr.head.sha = main;
+    assert.deepEqual(await run(true), { changed: true });
     pr.head.sha = secondHead;
 
     // A newer commit goes on once every finding is answered, without another review.
