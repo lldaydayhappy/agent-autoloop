@@ -4,7 +4,8 @@
 // dropped when the input ends while it's in hand; a U+2028 or U+2029 in a request, which JSON leaves as it is, cuts the
 // line, so the request never gets an answer. An Agent asking through MCP sees only the newest page of runs and can't go
 // back past it, can't list the finished runs of a single rule, or can't fall back to paging the state when no rule is
-// given.
+// given. A machine holding only the owner's key is offered the source's emit and tell, and asking for one is taken as
+// the owner's key or ends the server instead of being refused.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -17,17 +18,16 @@ import { setup } from "./helpers.ts";
 const home = setup("mcp");
 
 /** The MCP server for real, against a stand-in hub, past its handshake. */
-async function connect(hub: RequestListener) {
+async function connect(
+  hub: RequestListener,
+  keys: Record<string, unknown> = { owner: "owner-key", source: { name: "app", key: "source-key" } },
+) {
   const server = createServer(hub);
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   writeFileSync(
     join(home, "config.json"),
-    JSON.stringify({
-      url: `http://127.0.0.1:${(server.address() as any).port}`,
-      owner: "owner-key",
-      source: { name: "app", key: "source-key" },
-    }),
+    JSON.stringify({ url: `http://127.0.0.1:${(server.address() as any).port}`, ...keys }),
   );
   const child = spawn(process.execPath, ["bin/agent-autoloop.ts", "mcp"], {
     cwd: join(import.meta.dirname, ".."),
@@ -69,6 +69,34 @@ async function connect(hub: RequestListener) {
   await answered(1);
   return { child, closed, send, answers, answered, close };
 }
+
+test("a machine holding only the owner's key is offered no source tool, and asking for one is refused", async () => {
+  const calls: string[] = [];
+  const mcp = await connect(
+    (req, res) => {
+      calls.push(req.url!);
+      res.end(JSON.stringify({ ok: true }));
+    },
+    { owner: "owner-key" },
+  );
+  try {
+    mcp.send({ id: 2, method: "tools/list" });
+    const offered: string[] = (await mcp.answered(2)).result.tools.map((tool: any) => tool.name);
+    assert.ok(offered.includes("answer"), "the owner's own tools are there");
+    assert.deepEqual(
+      offered.filter((name) => ["emit", "tell"].includes(name)),
+      [],
+      "the source's tools aren't offered where there's no source key",
+    );
+    mcp.send({ id: 3, method: "tools/call", params: { name: "emit", arguments: { id: "a", type: "one" } } });
+    assert.equal((await mcp.answered(3)).error.code, -32602, "the source's tool isn't taken for the owner's");
+    mcp.send({ id: 4, method: "ping" });
+    assert.deepEqual((await mcp.answered(4)).result, {}, "and the server is still answering");
+    assert.deepEqual(calls, [], "nothing reached the hub");
+  } finally {
+    await mcp.close();
+  }
+});
 
 test("MCP stdio initializes and exposes only the typed hub operations", async () => {
   const calls: any[] = [];

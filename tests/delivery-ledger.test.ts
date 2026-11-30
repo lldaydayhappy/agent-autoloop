@@ -4,7 +4,8 @@
 // clean sync lets an unfixed blocking finding through, the round after a blocking one looks for new edge cases instead
 // of checking that finding, a third round runs after two blocking ones, the commit the second round's findings were on
 // goes through, a newer commit waits on someone instead of going on once its findings are answered, a whole-branch review forgets the last round's findings, and a reviewer renamed by the policy (an agent's deep reviewer, or the default raised to the
-// same depth) reviews the whole branch again.
+// same depth) reviews the whole branch again; a reviewer that names no model runs one model and has its round recorded
+// under another, so the next round credits a review that never ran.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -12,8 +13,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { settings } from "../plugins/delivery/project.ts";
-import { readSharedPolicy, reviewDelivery, selectReview } from "../plugins/delivery/review.ts";
-import { reviewCovers } from "../plugins/delivery/review-policy.ts";
+import { readSharedPolicy, reviewDelivery, selectReview, codexCommand } from "../plugins/delivery/review.ts";
+import { reviewCovers, reviewSignature } from "../plugins/delivery/review-policy.ts";
 import { ledger, renderRound } from "../plugins/delivery/review-ledger.ts";
 
 test("a shared policy is read from main and can ask the same reviewer twice", async () => {
@@ -254,6 +255,14 @@ console.log(JSON.stringify({findings}));
   }
 });
 
+test("a reviewer that names no model runs the one its round is credited with", () => {
+  const argv = codexCommand("/tmp/snapshot/output.json", "high");
+  const ran = argv[argv.indexOf("-m") + 1]!;
+  const plain = [{ name: "codex" }];
+  const round = { signature: reviewSignature(plain), effort: "high" };
+  assert.equal(round.signature, `codex/${ran}`, "the round records the model that ran");
+  assert.ok(reviewCovers(round, plain, ["high"]));
+});
 test("a round keeps its credit when the same model reviewed at the same depth, whatever the policy named it", () => {
   const deep = { name: "codex-deep", model: "gpt-6.2-sol", effort: "xhigh" };
   const plain = { name: "codex", model: "gpt-6.2-sol", effort: "high" };
