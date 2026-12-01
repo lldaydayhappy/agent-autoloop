@@ -6,7 +6,7 @@ const ROUND = /^第 (\d+) 轮（([^）\n]+)，([a-z]+(?: \+ [a-z]+)*)，审到 (
 const ITEM = /^(\d+)\. /;
 
 function section(body: string) {
-  return /^## Codex 审查\n([\s\S]*?)(?=^## |$(?![\s\S]))/m.exec(body);
+  return /^## Codex 审查(?:\n|$(?![\s\S]))([\s\S]*?)(?=^## |$(?![\s\S]))/m.exec(body);
 }
 
 export function ledger(description: string | null | undefined) {

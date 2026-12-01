@@ -5,7 +5,8 @@
 // of checking that finding, a third round runs after two blocking ones, the commit the second round's findings were on
 // goes through, a newer commit waits on someone instead of going on once its findings are answered, a whole-branch review forgets the last round's findings, and a reviewer renamed by the policy (an agent's deep reviewer, or the default raised to the
 // same depth) reviews the whole branch again; a reviewer that names no model runs one model and has its round recorded
-// under another, so the next round credits a review that never ran.
+// under another, so the next round credits a review that never ran. A final heading without a newline swallows the
+// first review round.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -291,6 +292,13 @@ test("a finding written over several lines stays one finding inside the review r
   assert.equal(record.rounds.length, 1);
   assert.equal(record.rounds[0].blocking, 1);
   assert.deepEqual(record.unhandled, [1]);
+});
+
+test("the first review fills an empty heading at the end of the pull request description", () => {
+  const initial = ledger("## 作者写的说明\n原文\n\n## Codex 审查");
+  const body = initial.append(renderRound(initial, "codex/m", ["high"], "a".repeat(40), []));
+  assert.equal(body.match(/^## Codex 审查$/gm)?.length, 1);
+  assert.equal(ledger(body).rounds[0]?.number, 1);
 });
 
 test("answering a blocking finding with 不改 and only a docs commit has the next round check it against the whole change", async () => {
