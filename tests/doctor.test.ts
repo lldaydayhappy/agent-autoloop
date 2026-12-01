@@ -1,9 +1,11 @@
 // `doctor` says what is wrong on this machine, and its exit status has to carry that, or a script reading it sees a
 // broken install as fine. Failure cases: a machine that was never set up reports what is missing but ends 0; a hub that
 // refuses the connection is reported but ends 0; the status is set only once at the end, so the one path that returns
-// early loses it. Both cases here need no service manager, so they run on every platform.
+// early loses it; a hub URL copied with a trailing slash makes the health check ask for `//healthz`, so a working remote
+// hub is reported as unreachable. These cases need no service manager, so they run on every platform.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -49,4 +51,37 @@ test("a hub that refuses the connection is reported, and the status says it isn'
   const done = doctor({ AGENT_AUTOLOOP_HOME: configured });
   assert.match(done.stdout, /连不上中台/);
   assert.equal(done.status, 1, "the status a script reads has to be a failure");
+});
+
+test("doctor reaches a configured hub whose address ends in a slash", async (t) => {
+  const server = spawn(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import { createServer } from "node:http";
+       const server = createServer((request, response) => {
+         if (request.url !== "/healthz") { response.statusCode = 404; return response.end(); }
+         response.setHeader("content-type", "application/json");
+         response.end(JSON.stringify({ ok: true, commit: "healthy123456" }));
+       });
+       server.listen(0, "127.0.0.1", () => console.log(server.address().port));`,
+    ],
+    { stdio: ["ignore", "pipe", "inherit"] },
+  );
+  t.after(async () => {
+    server.kill("SIGKILL");
+    if (server.exitCode === null) await once(server, "exit");
+  });
+  const [ready] = (await once(server.stdout, "data")) as [Buffer];
+  const configured = join(home, "trailing-slash");
+  mkdirSync(configured);
+  writeFileSync(
+    join(configured, "config.json"),
+    JSON.stringify({ url: `http://127.0.0.1:${ready.toString().trim()}/`, worker: { name: "w", key: "k" } }),
+  );
+
+  const done = doctor({ AGENT_AUTOLOOP_HOME: configured });
+  assert.match(done.stdout, /中台 .*healthy12345/);
+  assert.doesNotMatch(done.stdout, /连不上中台/);
 });

@@ -659,7 +659,9 @@ async function doctor() {
   else if (systemUnit()) say(true, "系统级服务在跑");
   else say(false, "系统服务没在跑：agent-autoloop service install");
   try {
-    const health = await (await fetch(`${config.url}/healthz`, { signal: AbortSignal.timeout(5000) })).json();
+    const health = await (
+      await fetch(`${config.url.replace(/\/$/, "")}/healthz`, { signal: AbortSignal.timeout(5000) })
+    ).json();
     say(health.ok === true, `中台 ${config.url}（${String(health.commit).slice(0, 12)}）`);
   } catch (error) {
     say(false, `连不上中台 ${config.url}：${(error as any).cause?.code ?? (error as Error).message}`);
