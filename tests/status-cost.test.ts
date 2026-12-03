@@ -4,7 +4,8 @@
 // of rounds is cut off at the first page of 60, or a run stuck in the queue since long ago ends the paging early.
 // A run created before the reporting window can finish today behind many old completed runs. Tokens read from a cache, a
 // small part of the price, aren't told apart, so a day mostly served from cache reads as many times what it cost.
-// A historical page loses usage and retry counts from runs outside that page.
+// A historical page loses usage and retry counts from runs outside that page. A price under a cent that was reported
+// faithfully still reads as nothing once rounded to two places.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { writeFileSync } from "node:fs";
@@ -69,13 +70,28 @@ test("rounds recorded before input counted the cache don't show a share of more 
   );
 });
 
-test("nothing reported is said to be nothing reported, not zero; nothing run is zero rounds", () => {
+test("nothing reported, nothing run and a cost under a cent are each said as what they are, not as zero", () => {
   const quiet = [ended("2026-11-03T01:00:00Z", null), ended("2026-11-03T01:30:00Z", {})];
   assert.equal(
     spendLine(quiet, now, "Asia/Shanghai"),
     "今天      2 轮 · Token 没上报 · 费用没上报\n最近 7 天 2 轮 · Token 没上报 · 费用没上报",
   );
   assert.equal(spendLine([], now, "Asia/Shanghai"), "今天      0 轮\n最近 7 天 0 轮");
+  // Reported, and cheap: to two places this day would read as nothing at all.
+  assert.equal(
+    spendLine([ended("2026-11-03T01:00:00Z", { input: 10, output: 2, cost: 0.004 })], now, "Asia/Shanghai"),
+    "今天      1 轮 · 12 Token · <$0.01\n最近 7 天 1 轮 · 12 Token · <$0.01",
+  );
+  // A whole cent is a cent, and is written as one rather than as a range.
+  assert.equal(
+    spendLine([ended("2026-11-03T01:00:00Z", { input: 10, output: 2, cost: 0.01 })], now, "Asia/Shanghai"),
+    "今天      1 轮 · 12 Token · $0.01\n最近 7 天 1 轮 · 12 Token · $0.01",
+  );
+  // A price of zero was reported as zero, and that is what it says.
+  assert.equal(
+    spendLine([ended("2026-11-03T01:00:00Z", { input: 10, output: 2, cost: 0 })], now, "Asia/Shanghai"),
+    "今天      1 轮 · 12 Token · $0.00\n最近 7 天 1 轮 · 12 Token · $0.00",
+  );
 });
 
 test("only rounds that ended count: not one still going, one waiting to try again, or one stopped before it started", () => {

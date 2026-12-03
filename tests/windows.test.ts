@@ -5,7 +5,8 @@
 // npx.cmd that npm 10 and later write, which name their script through a variable, can't be run at all; a command line
 // longer than Windows starts fails with only "spawn ENAMETOOLONG", which doesn't say what is too long or what to do;
 // a running turn launches PowerShell just to check a child process the worker still holds; a desktop notice shown from a
-// process with no console puts a console window on the desktop.
+// process with no console puts a console window on the desktop; `add` refuses a local repository given as a Windows path,
+// taking the whole backslashed path for the plugin's name.
 import assert from "node:assert/strict";
 import { createHook } from "node:async_hooks";
 import { spawn, spawnSync } from "node:child_process";
@@ -382,6 +383,34 @@ test("Windows init prints a working native command", { skip: !windows }, () => {
   assert.equal(initialized.status, 0, initialized.stderr);
   assert.ok(existsSync(join(home, "config.json")));
   assert.match(initialized.stdout, /先运行/);
+});
+
+test("Windows add installs a plugin from a local repository path", { skip: !windows }, () => {
+  const repository = join(scratch, "repos", "hello-channel");
+  mkdirSync(repository, { recursive: true });
+  writeFileSync(join(repository, "channel.ts"), "export default async () => {};\n");
+  for (const args of [
+    ["init", "-q"],
+    ["add", "."],
+    ["-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-qm", "first"],
+  ]) {
+    const done = spawnSync("git", args, { cwd: repository, encoding: "utf8" });
+    assert.equal(done.status, 0, done.stderr);
+  }
+  const cli = join(import.meta.dirname, "../bin/agent-autoloop.ts");
+  // The path as Windows writes it, and as a shell completes a folder: with a trailing backslash.
+  for (const [where, address] of [
+    ["plain", repository],
+    ["trailing", `${repository}\\`],
+  ]) {
+    const home = join(scratch, `add ${where}`);
+    const added = spawnSync(process.execPath, [cli, "add", address], {
+      env: { ...process.env, AGENT_AUTOLOOP_HOME: home },
+      encoding: "utf8",
+    });
+    assert.equal(added.status, 0, added.stderr);
+    assert.ok(existsSync(join(home, "plugins", "hello-channel", "channel.ts")), `${address} 没装到 hello-channel`);
+  }
 });
 
 // Agent discovery builds a command before any turn, so it has no context file to share with the Codex sandbox.

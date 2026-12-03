@@ -181,6 +181,7 @@ rules.json 里这个定时任务要写 cwd；你答了，中台叫醒它的 Agen
 
 type Flags = Record<string, string | true>;
 const BOOLEAN_FLAGS = new Set(["dry-run", "json", "no-service", "yes"]);
+const WORDS_FLAGS = new Set(["detail", "link", "reason", "subject", "summary", "text"]);
 
 function flags(args: string[]) {
   const named: Flags = {};
@@ -222,6 +223,11 @@ function refuseUnknownFlags(args: string[], { flags: known, usage }: { flags: st
   if (unknown.length) fail(`不认识的参数：${unknown.map((name) => `--${name}`).join("、")}\n\n${usage}`);
   const badBool = Object.entries(named).find(([name, value]) => BOOLEAN_FLAGS.has(name) && value !== true);
   if (badBool) fail(`--${badBool[0]} 不接参数值\n\n${usage}`);
+  // Words of someone's own may be empty, as a script passing an empty variable makes them; a setting may not.
+  const missing = Object.entries(named).find(
+    ([name, value]) => !BOOLEAN_FLAGS.has(name) && (value === true || (value === "" && !WORDS_FLAGS.has(name))),
+  );
+  if (missing) fail(`--${missing[0]} 要写参数值\n\n${usage}`);
 }
 
 const client = (key: string, config = readConfig()) => hubClient(config.url, key);
@@ -918,9 +924,11 @@ async function service(args: string[]) {
 /** A plugin is a folder of its own under this install, named after its repository. */
 function addPlugin(args: string[]) {
   const url = args[0] ?? fail(TAKES.add.usage);
+  // A local repository on Windows is a backslashed path, often ending in one; addresses never hold a backslash.
+  const separators = process.platform === "win32" ? /[/:\\]/ : /[/:]/;
   const name = url
-    .replace(/\/$/, "")
-    .split(/[/:]/)
+    .replace(process.platform === "win32" ? /[/\\]+$/ : /\/$/, "")
+    .split(separators)
     .at(-1)!
     .replace(/\.git$/, "")
     .toLowerCase();
