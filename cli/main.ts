@@ -121,62 +121,90 @@ const RESTORE_USAGE = `用法：agent-autoloop restore <目录> [--yes]
 
 恢复会替换本机的数据库、主密钥、配置、规则和 secrets.env；先停掉中台，--yes 跳过确认。`;
 
+type CommandSyntax = { flags: string[]; positionals: number | Record<string, number>; usage: string };
+
 /** What each command reads besides its own words, and how to use it. */
-const TAKES: Record<string, { flags: string[]; usage: string }> = {
-  add: { flags: [], usage: "用法：agent-autoloop add <git 地址>" },
-  answer: { flags: ["text"], usage: "用法：agent-autoloop answer <卡片> [序号] [--text 别的想法]" },
+const TAKES: Record<string, CommandSyntax> = {
+  add: { flags: [], positionals: 1, usage: "用法：agent-autoloop add <git 地址>" },
+  answer: { flags: ["text"], positionals: 2, usage: "用法：agent-autoloop answer <卡片> [序号] [--text 别的想法]" },
   ask: {
     flags: ["task"],
+    positionals: 0,
     usage: `用法：agent-autoloop ask --task <定时任务名>，问题从标准输入读：
   { "title": "…", "text": "…", "options": ["…", "…"], "recommend": 0, "about": "留给接着做的", "key": "这件事的固定名字" }
 rules.json 里这个定时任务要写 cwd；你答了，中台叫醒它的 Agent 在 cwd 照 skill、prompt 接着做。`,
   },
-  backup: { flags: [], usage: "用法：agent-autoloop backup [目录]" },
-  check: { flags: [], usage: "用法：agent-autoloop check [文件]" },
-  conformance: { flags: ["config"], usage: "用法：agent-autoloop conformance <测试中台地址> --config <测试凭据文件>" },
-  doctor: { flags: [], usage: "用法：agent-autoloop doctor" },
+  backup: { flags: [], positionals: 1, usage: "用法：agent-autoloop backup [目录]" },
+  check: { flags: [], positionals: 1, usage: "用法：agent-autoloop check [文件]" },
+  conformance: {
+    flags: ["config"],
+    positionals: 1,
+    usage: "用法：agent-autoloop conformance <测试中台地址> --config <测试凭据文件>",
+  },
+  doctor: { flags: [], positionals: 0, usage: "用法：agent-autoloop doctor" },
   emit: {
     flags: ["dry-run", "subject", "summary", "detail", "link", "id", "key"],
+    positionals: 1,
     usage:
       "用法：agent-autoloop emit <类型> [--dry-run] [--subject x] [--summary x] [--detail x] [--link x] [--id x] [--key 来源密钥]",
   },
-  init: { flags: ["agent", "command", "port", "no-service"], usage: INIT_USAGE },
+  help: { flags: [], positionals: 0, usage: HELP },
+  init: { flags: ["agent", "command", "port", "no-service"], positionals: 0, usage: INIT_USAGE },
   join: {
     flags: ["worker", "key", "no-service"],
+    positionals: 1,
     usage: "用法：agent-autoloop join <中台地址> --worker <名字> --key <密钥> [--no-service]",
   },
   key: {
     flags: [],
+    positionals: { list: 1, new: 3, remove: 3 },
     usage: `用法：agent-autoloop key new <source|worker|channel|owner> <名字>
       agent-autoloop key list
       agent-autoloop key remove <种类> <名字>`,
   },
-  mcp: { flags: [], usage: "用法：agent-autoloop mcp" },
+  mcp: { flags: [], positionals: 0, usage: "用法：agent-autoloop mcp" },
   pause: {
     flags: ["reason", "until"],
+    positionals: 1,
     usage: "用法：agent-autoloop pause <规则> [--reason 原因] [--until 时间]",
   },
   // Only its first word is read as anything: the rest is a result in someone's own words, dashes and all.
-  resolve: { flags: [], usage: "用法：agent-autoloop resolve <卡片> <结果>" },
-  restore: { flags: ["yes"], usage: RESTORE_USAGE },
-  resume: { flags: [], usage: "用法：agent-autoloop resume <规则>" },
+  resolve: { flags: [], positionals: 1, usage: "用法：agent-autoloop resolve <卡片> <结果>" },
+  restore: { flags: ["yes"], positionals: 1, usage: RESTORE_USAGE },
+  resume: { flags: [], positionals: 1, usage: "用法：agent-autoloop resume <规则>" },
   replay: {
     flags: ["since"],
+    positionals: 1,
     usage: "用法：agent-autoloop replay <规则> --since <时间>（恢复时打印的就是这条命令）",
   },
-  rules: { flags: [], usage: "用法：agent-autoloop rules explain [文件]" },
-  runs: { flags: ["before", "json"], usage: RUNS_USAGE },
-  wakeups: { flags: ["limit", "json"], usage: "用法：agent-autoloop wakeups [规则] [--limit 正整数] [--json]" },
-  run: { flags: ["subject", "reason"], usage: "用法：agent-autoloop run <规则> [--subject 对象] [--reason 说明]" },
-  service: { flags: [], usage: "用法：agent-autoloop service install|remove" },
-  status: { flags: ["json"], usage: STATUS_USAGE },
-  stop: { flags: [], usage: "用法：agent-autoloop stop <第几轮>" },
-  tell: { flags: ["task"], usage: "用法：agent-autoloop tell <编号> [--task 定时任务名]，内容从标准输入读" },
-  try: { flags: [], usage: TRY_USAGE },
-  uninstall: { flags: ["yes"], usage: UNINSTALL_USAGE },
-  up: { flags: [], usage: "用法：agent-autoloop up" },
-  update: { flags: [], usage: UPDATE_USAGE },
-  why: { flags: ["json"], usage: "用法：agent-autoloop why <第几轮> [--json]" },
+  rules: { flags: [], positionals: 2, usage: "用法：agent-autoloop rules explain [文件]" },
+  runs: { flags: ["before", "json"], positionals: 1, usage: RUNS_USAGE },
+  wakeups: {
+    flags: ["limit", "json"],
+    positionals: 1,
+    usage: "用法：agent-autoloop wakeups [规则] [--limit 正整数] [--json]",
+  },
+  run: {
+    flags: ["subject", "reason"],
+    positionals: 1,
+    usage: "用法：agent-autoloop run <规则> [--subject 对象] [--reason 说明]",
+  },
+  service: { flags: [], positionals: 1, usage: "用法：agent-autoloop service install|remove" },
+  status: { flags: ["json"], positionals: 0, usage: STATUS_USAGE },
+  stop: { flags: [], positionals: 1, usage: "用法：agent-autoloop stop <第几轮>" },
+  tell: {
+    flags: ["task"],
+    positionals: 1,
+    usage: "用法：agent-autoloop tell <编号> [--task 定时任务名]，内容从标准输入读",
+  },
+  try: { flags: [], positionals: 0, usage: TRY_USAGE },
+  uninstall: { flags: ["yes"], positionals: 0, usage: UNINSTALL_USAGE },
+  up: { flags: [], positionals: 0, usage: "用法：agent-autoloop up" },
+  update: { flags: [], positionals: 0, usage: UPDATE_USAGE },
+  why: { flags: ["json"], positionals: 1, usage: "用法：agent-autoloop why <第几轮> [--json]" },
+  "--help": { flags: [], positionals: 0, usage: HELP },
+  "-h": { flags: [], positionals: 0, usage: HELP },
+  "--version": { flags: [], positionals: 0, usage: "用法：agent-autoloop --version" },
 };
 
 type Flags = Record<string, string | true>;
@@ -213,12 +241,12 @@ const fail = (words: string): never => {
  * Stops at a flag the command doesn't read. A misspelt --port would otherwise install with the default in silence, and
  * --help would install at all.
  */
-function refuseUnknownFlags(args: string[], { flags: known, usage }: { flags: string[]; usage: string }) {
+function refuseUnknownFlags(args: string[], { flags: known, positionals, usage }: CommandSyntax) {
   if (args.includes("--help") || args.includes("-h")) {
     console.log(usage);
     process.exit(0);
   }
-  const { named } = flags(args);
+  const { named, rest } = flags(args);
   const unknown = Object.keys(named).filter((name) => !known.includes(name));
   if (unknown.length) fail(`不认识的参数：${unknown.map((name) => `--${name}`).join("、")}\n\n${usage}`);
   const badBool = Object.entries(named).find(([name, value]) => BOOLEAN_FLAGS.has(name) && value !== true);
@@ -228,6 +256,11 @@ function refuseUnknownFlags(args: string[], { flags: known, usage }: { flags: st
     ([name, value]) => !BOOLEAN_FLAGS.has(name) && (value === true || (value === "" && !WORDS_FLAGS.has(name))),
   );
   if (missing) fail(`--${missing[0]} 要写参数值\n\n${usage}`);
+  const short = rest.find((word) => /^-[^-]/.test(word));
+  if (short) fail(`不认识的参数：${short}\n\n${usage}`);
+  const allowed = typeof positionals === "number" ? positionals : (positionals[rest[0]] ?? 0);
+  const extra = rest.slice(allowed);
+  if (extra.length) fail(`不认识的参数：${extra.join("、")}\n\n${usage}`);
 }
 
 const client = (key: string, config = readConfig()) => hubClient(config.url, key);

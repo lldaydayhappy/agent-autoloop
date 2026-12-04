@@ -112,6 +112,31 @@ test("words init does not read stop it too", async () => {
   }
 });
 
+test("words a command does not read stop it before the command runs", async () => {
+  const cases = [
+    ["status", "unexpected"],
+    ["doctor", "unexpected"],
+    ["check", "AGENTS.md", "unexpected"],
+    ["answer", "1", "2", "unexpected"],
+    ["key", "list", "unexpected"],
+    ["stop", "12", "unexpected"],
+  ];
+  for (const args of cases) {
+    const ran = await run(args);
+    assert.equal(ran.code, 1, args.join(" "));
+    assert.match(ran.stderr, /不认识的参数：unexpected/, args.join(" "));
+    assert.match(ran.stderr, new RegExp(`用法：agent-autoloop ${args[0]}`), args.join(" "));
+    assert.equal(existsSync(join(ran.home, "config.json")), false, args.join(" "));
+  }
+});
+
+test("an unknown short flag stops before the command runs", async () => {
+  const ran = await run(["status", "-j"]);
+  assert.equal(ran.code, 1);
+  assert.match(ran.stderr, /不认识的参数：-j/);
+  assert.match(ran.stderr, /用法：agent-autoloop status/);
+});
+
 test("the flags init does read still reach the config", async () => {
   const ran = await run(["init", "--command", "node {prompt}", "--port", "3361", "--no-service"]);
   assert.equal(ran.code, 0, ran.stderr);
@@ -234,8 +259,13 @@ for (const command of EVERY_OTHER_COMMAND) {
 }
 
 test("resolve takes a result in someone's own words, dashes and all", async () => {
-  const words = await run(["resolve", "3", "--not", "a", "flag"]);
-  assert.doesNotMatch(words.stderr, /不认识的参数/);
+  for (const args of [
+    ["--not", "a", "flag"],
+    ["-x", "is", "also", "text"],
+  ]) {
+    const words = await run(["resolve", "3", ...args]);
+    assert.doesNotMatch(words.stderr, /不认识的参数/);
+  }
   const asked = await run(["resolve", "--help"]);
   assert.equal(asked.code, 0);
   assert.match(asked.stdout, /用法：agent-autoloop resolve/);
