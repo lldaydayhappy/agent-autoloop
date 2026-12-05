@@ -1,5 +1,6 @@
 // A coalesced answer or a source event named timer.due must not look like a dispensable model check.
-// Missing usage, failed attempts and repeated polls of one run must not inflate the estimated savings.
+// Missing usage, failed attempts and repeated polls of one run must not inflate the estimated savings, and a
+// figure nobody reported must be said as unreported instead of printed as a measured zero.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { wakeupReport, wakeupText, type HistoryRun } from "../cli/wakeups.ts";
@@ -121,6 +122,9 @@ test("paging attributes failures once per run and distinguishes reported zero fr
   assert.deepEqual(group.uncachedInput, { sum: 20, reported: 2 });
   assert.deepEqual(group.cost, { sum: 0, reported: 0 });
   assert.deepEqual(group.examples, [4, 2]);
+  const text = wakeupText(report);
+  assert.match(text, /输入 100（2\/2 轮上报）/);
+  assert.match(text, /费用 未上报/);
 });
 
 test("a stopped retry with its claim cleared still counts as an executed round", async () => {

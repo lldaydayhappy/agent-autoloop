@@ -11,6 +11,8 @@ import { createHandler } from "../kernel/http.ts";
 /** Past this setTimeout fires at once. */
 const LONGEST_TIMER = 2147483647;
 const TICK_RETRY = 5_000;
+/** Quiet time after the last change to the rules file before it is read. */
+const RULES_SETTLE = 300;
 
 function logStream(after: number, signal: AbortSignal, key: string) {
   let position = after;
@@ -104,9 +106,14 @@ export function makeHandler(commit = "dev") {
     if (!justSeen || facts.some((fact) => fact.changes.some((change) => change.table === "cards"))) wake();
     arm();
   });
+  // git pull and most editors empty the file and then fill it, each a change the watcher sees; read at once, the empty
+  // file is told as rules written wrong and the card closed a moment later. A real mistake is still told, just later.
+  let settle: NodeJS.Timeout | undefined;
   // libuv 1.52 (Node 24.16+) on Windows asserts and exits on the first change in a folder named through an 8.3 short name.
   const watcher = watch(realpathSync.native(dirname(RULES_FILE)), (_event, file) => {
-    if (file === basename(RULES_FILE)) fire();
+    if (file !== basename(RULES_FILE)) return;
+    clearTimeout(settle);
+    settle = setTimeout(fire, RULES_SETTLE);
   });
   const handle = createHandler({
     commit,
@@ -144,6 +151,7 @@ export function makeHandler(commit = "dev") {
     close() {
       closed = true;
       clearTimeout(timer);
+      clearTimeout(settle);
       watcher.close();
       unlisten();
       wake();

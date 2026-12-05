@@ -8,6 +8,8 @@
 // the owner's key or ends the server instead of being refused. An answer carrying both a choice and a text of its own,
 // or neither of them, is passed on for the hub to make sense of. A typo in an answer field reaches the hub and the
 // client sees success even though its typed answer was lost.
+// Machine-readable hub results are missing from structuredContent or disagree with the JSON kept for text-only clients;
+// an array result is advertised as a 2025-11-25 structured object and strict clients reject it.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -71,6 +73,48 @@ async function connect(
   await answered(1);
   return { child, closed, send, answers, answered, close };
 }
+
+test("object tool results are structured without changing the text-only result", async () => {
+  const facts = [{ seq: 1, type: "finish" }];
+  const mcp = await connect((req, res) => {
+    if (req.url === "/v1/runs/1/why") res.end(JSON.stringify(facts));
+    else if (req.url === "/v1/runs/2/why") {
+      res.statusCode = 404;
+      res.end(JSON.stringify({ error: "没有这一轮" }));
+    } else res.end(req.url === "/v1/state?before=1" ? "[]" : "{}");
+  });
+  try {
+    mcp.send({ id: 2, method: "tools/list" });
+    const tools = (await mcp.answered(2)).result.tools as any[];
+    for (const tool of tools) {
+      if (tool.name === "why") assert.equal(tool.outputSchema, undefined);
+      else assert.deepEqual(tool.outputSchema, { type: "object" }, tool.name);
+    }
+
+    mcp.send({ id: 3, method: "tools/call", params: { name: "status", arguments: {} } });
+    const objectResult = (await mcp.answered(3)).result;
+    assert.deepEqual(objectResult.structuredContent, {});
+    assert.deepEqual(JSON.parse(objectResult.content[0].text), objectResult.structuredContent);
+
+    mcp.send({ id: 4, method: "tools/call", params: { name: "why", arguments: { run: 1 } } });
+    const arrayResult = (await mcp.answered(4)).result;
+    assert.equal(arrayResult.structuredContent, undefined);
+    assert.deepEqual(JSON.parse(arrayResult.content[0].text), facts);
+
+    mcp.send({ id: 5, method: "tools/call", params: { name: "why", arguments: { run: 2 } } });
+    const errorResult = (await mcp.answered(5)).result;
+    assert.equal(errorResult.isError, true);
+    assert.equal(errorResult.structuredContent, undefined);
+
+    mcp.send({ id: 6, method: "tools/call", params: { name: "status", arguments: { before: 1 } } });
+    const wrongShape = (await mcp.answered(6)).result;
+    assert.equal(wrongShape.isError, true);
+    assert.match(wrongShape.content[0].text, /不是 JSON 对象/);
+    assert.equal(wrongShape.structuredContent, undefined);
+  } finally {
+    await mcp.close();
+  }
+});
 
 test("a machine holding only the owner's key is offered no source tool, and asking for one is refused", async () => {
   const calls: string[] = [];
