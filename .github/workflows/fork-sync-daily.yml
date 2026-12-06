@@ -150,12 +150,11 @@ jobs:
           # 少数仓库当"枢纽"：它们的定时任务跑完，顺手拉起其余仓库。
           # 因为 GitHub 会把单个仓库的 schedule 节流甚至停摆（agent2api 已出现两次），
           # 只要还有任一枢纽活着，全网就还在同步。重复触发是幂等的，无害。
-          HUBS = {"lldaydayhappy/rea", "lldaydayhappy/workbuddy-manager"}
-          PEERS = ["lldaydayhappy/AIHOT", "lldaydayhappy/agent-autoloop",
-                   "lldaydayhappy/agent2api", "lldaydayhappy/de-armor",
+          HUBS = {"lldaydayhappy/workbuddy-manager", "lldaydayhappy/dsh-purge"}
+          # 2026-12-06 起 agent2api / workbuddy2api-hub / AIHOT / rea 退出上游同步
+          PEERS = ["lldaydayhappy/agent-autoloop", "lldaydayhappy/de-armor",
                    "lldaydayhappy/dsh-purge", "lldaydayhappy/jailbreaks",
-                   "lldaydayhappy/rea", "lldaydayhappy/study-materials-fork",
-                   "lldaydayhappy/workbuddy-manager", "lldaydayhappy/workbuddy2api-hub"]
+                   "lldaydayhappy/study-materials-fork", "lldaydayhappy/workbuddy-manager"]
           PEER_BRANCH = {"lldaydayhappy/dsh-purge": "master"}
 
           def fanout(repo):
