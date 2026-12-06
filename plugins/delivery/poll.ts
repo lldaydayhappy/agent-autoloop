@@ -1,50 +1,67 @@
 // What's waiting for delivery, as events: each labelled item, with an id that stays the same until something changes.
-import { github, pages } from "./github.ts";
+import { pagesTogether, readTogether } from "./github.ts";
 import { hasLabel, unattendedFailure } from "./handoff.ts";
 import { pendingEvents } from "./input.ts";
 
+// Every question goes out with the others it doesn't depend on: one at a time took over twenty seconds for four
+// repositories, which each handed-over change then waited behind.
 export async function poll(repo: string, dispatch = false) {
-  const api = github(repo);
-  const rows = [];
   const order = dispatch ? "&sort=created&direction=asc" : "";
-  for (const label of ["deliver", "ask-owner"]) {
-    for (const issue of pages(repo, `issues?state=all&labels=${label}&per_page=100${order}`)) {
-      if (!issue.pull_request && issue.state !== "open") continue;
-      const events = pages(repo, `issues/${issue.number}/events?per_page=100`);
-      const marked = events.filter((event) => event.event === "labeled" && event.label?.name === label).at(-1);
-      const pr = issue.pull_request ? await api(`pulls/${issue.number}`) : null;
-      if (!dispatch && pr?.state === "closed" && !pr.merged_at) continue;
-      rows.push({
-        number: issue.number,
-        head: pr?.head.sha ?? "",
-        // One item without a readable record must not hold up the others.
-        labelEvent: marked?.id ?? 0,
-        kind: pr ? "pull_request" : "issues",
-      });
-    }
-  }
-  const events = pendingEvents(repo, rows);
-  if (!dispatch) return events;
+  const labelled = async (label: string) => {
+    const issues = await pagesTogether(repo, `issues?state=all&labels=${label}&per_page=100${order}`);
+    const rows = await Promise.all(
+      issues.map(async (issue) => {
+        if (!issue.pull_request && issue.state !== "open") return null;
+        const [events, pr] = await Promise.all([
+          pagesTogether(repo, `issues/${issue.number}/events?per_page=100`),
+          issue.pull_request ? readTogether(repo, `pulls/${issue.number}`) : null,
+        ]);
+        if (!dispatch && pr?.state === "closed" && !pr.merged_at) return null;
+        const marked = events.filter((event) => event.event === "labeled" && event.label?.name === label).at(-1);
+        return {
+          number: issue.number as number,
+          head: (pr?.head.sha ?? "") as string,
+          // One item without a readable record must not hold up the others.
+          labelEvent: (marked?.id ?? 0) as number,
+          kind: pr ? "pull_request" : "issues",
+        };
+      }),
+    );
+    return rows.filter((row) => row !== null);
+  };
+  const unacknowledged = async () => {
+    const issues = await pagesTogether(repo, "issues?state=all&labels=deliver-attended&per_page=100");
+    const found = await Promise.all(
+      issues.map(async (issue) => {
+        if (!issue.pull_request || hasLabel(issue, "deliver")) return null;
+        const pr = await readTogether(repo, `pulls/${issue.number}`);
+        if (!hasLabel(pr, "deliver-attended") || hasLabel(pr, "deliver")) return null;
+        const { statuses } = await readTogether(repo, `commits/${pr.head.sha}/status?per_page=100`);
+        const failure = statuses.find((item: any) => item.context === "delivery");
+        if (!unattendedFailure(pr.labels, failure)) return null;
+        return {
+          id: `${repo}#${issue.number}:unacknowledged:${failure.id}:${pr.head.sha}`,
+          type: `${prefix}.unacknowledged`,
+          subject: `${repo}#${issue.number}`,
+          link: pr.html_url as string,
+        };
+      }),
+    );
+    return found.filter((event) => event !== null);
+  };
   const prefix = `delivery.${repo.toLowerCase().replace("/", ".")}`;
+  const [delivering, asking, unread] = await Promise.all([
+    labelled("deliver"),
+    labelled("ask-owner"),
+    dispatch ? unacknowledged() : [],
+  ]);
+  const events = pendingEvents(repo, [...delivering, ...asking]);
+  if (!dispatch) return events;
   const pending = events.map((event) => ({
     ...event,
     type: `${prefix}.${event.type === "pull_request.labeled" ? "pr" : "issue"}`,
   }));
-  for (const issue of pages(repo, "issues?state=all&labels=deliver-attended&per_page=100")) {
-    if (!issue.pull_request || hasLabel(issue, "deliver")) continue;
-    const pr = await api(`pulls/${issue.number}`);
-    if (!hasLabel(pr, "deliver-attended") || hasLabel(pr, "deliver")) continue;
-    const { statuses } = await api(`commits/${pr.head.sha}/status?per_page=100`);
-    const failure = statuses.find((item: any) => item.context === "delivery");
-    if (!unattendedFailure(pr.labels, failure)) continue;
-    pending.push({
-      id: `${repo}#${issue.number}:unacknowledged:${failure.id}:${pr.head.sha}`,
-      type: `${prefix}.unacknowledged`,
-      subject: `${repo}#${issue.number}`,
-      link: pr.html_url,
-    });
-  }
-  return pending;
+  return [...pending, ...unread];
 }
 
 if (import.meta.main) {

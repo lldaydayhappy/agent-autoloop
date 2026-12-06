@@ -1,4 +1,6 @@
-// Failure modes: missing labels/forks dispatch; draft or skipped checks authorize merging; a push
+// Failure modes: a change handed over again on the same commit after a flaky check is returned at once on the old
+// failure, or its check is re-run over and over; a project whose main no longer asks for an up-to-date branch still syncs and checks again each time
+// main moves, so changes handed over together merge one check apart; missing labels/forks dispatch; draft or skipped checks authorize merging; a push
 // during review or main advancing after checks gets an unreviewed attestation; a dropped merge is repeated; auto-merge
 // survives a refusal; health hides a failed/unfinished Ship; a later release changes an already completed handoff;
 // a successful label deletion with a lost response turns a completed deployment into a false failure;
@@ -327,7 +329,7 @@ test("a delivery withdrawn during checks does not leave its status pending", asy
 });
 test("findings and review-only mode stop before merge", async () => {
   const first = fixture();
-  first.io.review = async () => [{ level: "block" as const, title: "数据会丢", how: "每次保存都会", text: "先修复" }];
+  first.io.review = async () => [{ level: "high" as const, title: "数据会丢", how: "每次保存都会", text: "先修复" }];
   const result = await deliver("example/app", 1, first.io);
   assert.equal(result.findings?.length, 1);
   assert.equal(first.state.merges, 0);
@@ -337,7 +339,7 @@ test("findings and review-only mode stop before merge", async () => {
   assert.equal(second.state.merges, 0);
 });
 const latest = (state: any, context: string) => state.statuses.filter((s: any) => s.context === context).at(-1);
-const problem = [{ level: "block" as const, title: "数据会丢", how: "每次保存都会", text: "先修复" }];
+const problem = [{ level: "high" as const, title: "数据会丢", how: "每次保存都会", text: "先修复" }];
 test("another event on a commit with findings ends the run: no second review, no new status", async () => {
   const { io, state } = fixture();
   io.review = async () => {
@@ -956,6 +958,99 @@ test("failed full checks never attest or merge and existing auto-merge is confir
   assert.equal(state.merges, 0);
   assert.ok(!state.statuses.some((s: any) => s.context === "my-review"));
 });
+// Handed over again on the same commit after a flaky check (aihot-next#3048, #3050 on 2026-12-06): the old failure was
+// read back and the change returned at once, until someone re-ran the check by hand.
+function failedBefore(io: DeliveryIO, updated = 900_000) {
+  const api = io.api;
+  io.now = () => 1_000_000;
+  const seen = {
+    reruns: [] as string[],
+    check: {
+      ...run(1, "head", "completed", "failure"),
+      event: "pull_request",
+      updated_at: new Date(updated).toISOString(),
+    } as any,
+    listed: [] as any[],
+    refuse: undefined as Error | undefined,
+  };
+  io.api = async (path, body, method) => {
+    if (path.startsWith("actions/workflows/check")) return { workflow_runs: [seen.listed.shift() ?? seen.check] };
+    if (path.includes("rerun")) {
+      seen.reruns.push(`${method} ${path}`);
+      if (seen.refuse) throw seen.refuse;
+      return {};
+    }
+    return api(path, body, method);
+  };
+  return seen;
+}
+test("a check that had failed before this handoff runs its failed jobs again, once, and that result decides", async () => {
+  for (const second of ["success", "failure"] as const) {
+    const { io, state } = fixture();
+    const seen = failedBefore(io);
+    const old = seen.check;
+    // GitHub takes the request and goes on listing the attempt that failed for a poll or two.
+    seen.listed = [old, old, old, old];
+    seen.check = { ...old, run_attempt: 2, conclusion: second, updated_at: new Date(1_100_000).toISOString() };
+    if (second === "success") assert.equal((await deliver("example/app", 1, io)).merged, "merged");
+    else await assert.rejects(() => deliver("example/app", 1, io), /完整检查没有通过/);
+    assert.deepEqual(seen.reruns, ["POST actions/runs/1/rerun-failed-jobs"]);
+    assert.equal(state.merges, second === "success" ? 1 : 0);
+  }
+});
+test("a re-run that never shows is waited for only so long", async () => {
+  const { io, state } = fixture();
+  const seen = failedBefore(io);
+  let now = 1_000_000;
+  io.now = () => (now += 60_000);
+  await assert.rejects(() => deliver("example/app", 1, io), /完整检查没有通过/);
+  assert.equal(seen.reruns.length, 1);
+  assert.equal(state.merges, 0);
+});
+test("a re-run GitHub refuses leaves the old failure as the answer", async () => {
+  const { io, state } = fixture();
+  const seen = failedBefore(io);
+  seen.refuse = new Error("gh: This workflow run cannot be retried (HTTP 403)");
+  await assert.rejects(() => deliver("example/app", 1, io), /完整检查没有通过/);
+  assert.equal(seen.reruns.length, 1);
+  assert.equal(state.merges, 0);
+});
+test("GitHub in trouble at the re-run is tried again, not returned as a failed check", async () => {
+  const { io, state } = fixture();
+  const seen = failedBefore(io);
+  seen.refuse = new Error("gh: Bad Gateway (HTTP 502)");
+  await assert.rejects(() => deliver("example/app", 1, io), /HTTP 502/);
+  assert.equal(state.statuses.filter((status: any) => status.state === "failure").length, 0);
+  // The hub's retry, a minute on, with what this handoff kept: the failure still predates the handoff's beginning.
+  io.now = () => 1_060_000;
+  seen.refuse = undefined;
+  seen.listed = [seen.check, seen.check];
+  seen.check = { ...seen.check, run_attempt: 2, conclusion: "success", updated_at: new Date(1_100_000).toISOString() };
+  assert.equal((await deliver("example/app", 1, io)).merged, "merged");
+  assert.equal(seen.reruns.length, 2);
+});
+test("a check that fails during this handoff is not run again", async () => {
+  const { io, state } = fixture();
+  const seen = failedBefore(io, 1_050_000);
+  await assert.rejects(() => deliver("example/app", 1, io), /完整检查没有通过/);
+  assert.deepEqual(seen.reruns, []);
+  assert.equal(state.merges, 0);
+});
+test("a handoff that goes on in a later round keeps its beginning and its one re-run", async () => {
+  // The round waiting on a long check ends and the next takes over: a failure in between happened during this handoff.
+  const during = fixture();
+  const first = failedBefore(during.io, 900_000);
+  during.io.checkRerun = { head: "head", began: 800_000 };
+  await assert.rejects(() => deliver("example/app", 1, during.io), /完整检查没有通过/);
+  assert.deepEqual(first.reruns, []);
+  // The re-run was asked for in the earlier round and failed too.
+  const again = fixture();
+  const second = failedBefore(again.io, 900_000);
+  second.check = { ...second.check, run_attempt: 2 };
+  again.io.checkRerun = { head: "head", began: 950_000, run: 1, attempt: 1 };
+  await assert.rejects(() => deliver("example/app", 1, again.io), /完整检查没有通过/);
+  assert.deepEqual(second.reruns, []);
+});
 test("auto-merge cancellation reads back dropped requests and refuses unknown state", async () => {
   const { io, state } = fixture();
   state.pr.auto_merge = {};
@@ -1047,6 +1142,53 @@ test("full check starts before review by default and waits until after review wh
     assert.equal((await deliver("example/app", 1, io)).merged, "merged");
     assert.deepEqual(order, readyAfterReview ? ["review", "ready"] : ["ready", "review"]);
   }
+});
+
+test("a project that does not follow main merges the checked head when main moves on, with or without the merge lock", async () => {
+  for (const locked of [false, true]) {
+    const { io, state } = fixture();
+    syncing(io, state);
+    const baseApi = io.api;
+    const cfg = { ...config, check: { workflow: "check.yml", job: "check", follow_main: false } };
+    io.api = async (path, body, method) =>
+      path.startsWith("contents/ops/delivery.json")
+        ? { content: Buffer.from(JSON.stringify(cfg)).toString("base64") }
+        : baseApi(path, body, method);
+    if (locked) {
+      io.withMergeLock = async (fn) => {
+        state.main = "new-main";
+        return fn();
+      };
+    } else {
+      io.review = async () => {
+        state.reviewed++;
+        state.main = "new-main";
+        return [];
+      };
+    }
+    assert.equal((await deliver("example/app", 1, io)).merged, "merged");
+    assert.equal(state.reviewed, 1);
+    assert.equal(state.merges, 1);
+    assert.ok(!state.writes.includes("pulls/1/update-branch"));
+    assert.deepEqual(
+      state.statuses.filter((s: any) => s.context === "my-review").map((s: any) => s.path),
+      ["statuses/head"],
+    );
+  }
+});
+test("a project that does not follow main still syncs a branch that starts behind, before its one check", async () => {
+  const { io, state } = fixture();
+  syncing(io, state);
+  state.main = "new-main";
+  const baseApi = io.api;
+  const cfg = { ...config, check: { workflow: "check.yml", job: "check", follow_main: false } };
+  io.api = async (path, body, method) =>
+    path.startsWith("contents/ops/delivery.json")
+      ? { content: Buffer.from(JSON.stringify(cfg)).toString("base64") }
+      : baseApi(path, body, method);
+  assert.equal((await deliver("example/app", 1, io)).merged, "merged");
+  assert.equal(state.writes.filter((path: string) => path === "pulls/1/update-branch").length, 1);
+  assert.equal(state.reviewed, 1);
 });
 
 test("withMergeLock leaves review, initial check and Ship outside the per-repo lock", async () => {

@@ -10,7 +10,13 @@ const acknowledgeWithin = 180_000;
 type Label = { name: string };
 type Status = { state: string; description: string; created_at: string };
 type Timer = { key: string; about?: string; at?: string };
-type RetryState = { head: string; github: number; execution: number; checkAfter?: number };
+type RetryState = {
+  head: string;
+  github: number;
+  execution: number;
+  checkAfter?: number;
+  checkRerun?: DeliveryIO["checkRerun"];
+};
 
 export const hasLabel = (issue: { labels: Label[] }, name: string) => issue.labels.some((label) => label.name === name);
 
@@ -28,24 +34,21 @@ export function retryState(timers: Timer[]): RetryState | undefined {
   return saved ? JSON.parse(saved) : undefined;
 }
 
-function carried(timers: Timer[], head: string, checkRecovery?: DeliveryIO["checkRecovery"]) {
+type Kept = Pick<DeliveryIO, "checkRecovery" | "checkRerun">;
+function carried(timers: Timer[], head: string, kept: Kept = {}) {
   const previous = retryState(timers);
-  const count = previous?.head === head ? previous : { head, github: 0, execution: 0 };
-  if (checkRecovery?.head === head) count.checkAfter = checkRecovery.after;
+  const count: RetryState = previous?.head === head ? previous : { head, github: 0, execution: 0 };
+  if (kept.checkRecovery?.head === head) count.checkAfter = kept.checkRecovery.after;
+  if (kept.checkRerun?.head === head) count.checkRerun = kept.checkRerun;
   return count;
 }
 
 /** A full check still going isn't a failed try: look again in a minute with the counts as they were. */
-export function waitHandoff(
-  timers: Timer[],
-  head: string,
-  now = Date.now(),
-  checkRecovery?: DeliveryIO["checkRecovery"],
-) {
+export function waitHandoff(timers: Timer[], head: string, now = Date.now(), kept?: Kept) {
   return {
     key: retryKey,
     at: new Date(now + retryInterval).toISOString(),
-    about: JSON.stringify(carried(timers, head, checkRecovery)),
+    about: JSON.stringify(carried(timers, head, kept)),
   };
 }
 
@@ -55,9 +58,9 @@ export function retryHandoff(
   hiccup: boolean,
   now = Date.now(),
   canReturn = true,
-  checkRecovery?: DeliveryIO["checkRecovery"],
+  kept?: Kept,
 ) {
-  const count = carried(timers, head, checkRecovery);
+  const count = carried(timers, head, kept);
   const kind = hiccup ? "github" : "execution";
   const limit = hiccup ? 60 : 5;
   count[kind] = Math.min(count[kind] + 1, limit);

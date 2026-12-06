@@ -33,12 +33,13 @@ export const receiptBlock = (receipt: object) =>
 
 export function deliveryReceipt(number: number, result: Delivered, attended: boolean) {
   if (!result.findings?.length) return result.summary;
-  const text = result.findings.map((finding) => `${finding.title}：${finding.text}`).join("\n");
+  const tag = (level: string) => (level === "high" ? "[高] " : level === "medium" ? "[中] " : "");
+  const text = result.findings.map((finding) => `${tag(finding.level)}${finding.title}：${finding.text}`).join("\n");
   // Left as written, a finding could hold a receipt block of its own, and the hub would act on it.
   if (attended) return `${result.summary}\n${text.replaceAll("```", "'''")}`;
   // An open card with the same key takes the new one in, so findings on a new commit need a key of their own.
   const key = `review-${number}-${result.head?.slice(0, 12)}`;
-  const notice = { key, title: "交付前需要修复问题", text: [...text].slice(0, 1500).join("") };
+  const notice = { key, title: "审查清单待核实处理", text: [...text].slice(0, 1500).join("") };
   return `${result.summary}\n${receiptBlock({ notice: [notice] })}`;
 }
 

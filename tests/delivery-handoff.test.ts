@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { tellQuestion, tellReturn, unattendedFailure, retryHandoff } from "../plugins/delivery/handoff.ts";
+import { tellQuestion, tellReturn, unattendedFailure, retryHandoff, waitHandoff } from "../plugins/delivery/handoff.ts";
 
 const head = "a".repeat(40);
 const now = Date.parse("2026-10-30T12:00:00Z");
@@ -21,13 +21,15 @@ test("GitHub errors get an hour without using up the five regular retries", () =
   assert.deepEqual(JSON.parse(retryHandoff([due], "b".repeat(40), true, now)!.about).github, 1);
 });
 
-test("the retry receipt keeps a check restart across errors and drops it for a new head", () => {
-  const recovery = { head, after: 12 };
-  const first = retryHandoff([], head, false, now, true, recovery)!;
-  assert.deepEqual(JSON.parse(first.about), { head, github: 0, execution: 1, checkAfter: 12 });
+test("the retry receipt keeps a check restart and re-run across errors and drops them for a new head", () => {
+  const kept = { checkRecovery: { head, after: 12 }, checkRerun: { head, began: 5, run: 7, attempt: 1 } };
+  const first = retryHandoff([], head, false, now, true, kept)!;
+  const carried = { checkAfter: 12, checkRerun: kept.checkRerun };
+  assert.deepEqual(JSON.parse(first.about), { head, github: 0, execution: 1, ...carried });
   const second = retryHandoff([first], head, true, now)!;
-  assert.deepEqual(JSON.parse(second.about), { head, github: 1, execution: 1, checkAfter: 12 });
-  const changed = retryHandoff([second], "b".repeat(40), false, now, true, recovery)!;
+  assert.deepEqual(JSON.parse(second.about), { head, github: 1, execution: 1, ...carried });
+  assert.deepEqual(JSON.parse(waitHandoff([second], head, now, kept).about), JSON.parse(second.about));
+  const changed = retryHandoff([second], "b".repeat(40), false, now, true, kept)!;
   assert.deepEqual(JSON.parse(changed.about), { head: "b".repeat(40), github: 0, execution: 1 });
 });
 

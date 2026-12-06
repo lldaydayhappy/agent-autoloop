@@ -7,7 +7,8 @@
 // a restarted check that still has no jobs is counted as an execution error instead of returned with its cause and notice;
 // syncing main before a restart saves that restart under the old head, so the next round restarts the same check again;
 // answering a finding without a new commit lets the commit with findings through; a suggestion returns the change; a full check
-// that is still running when the round's half hour is up uses up one of the five tries, so a slow check is returned.
+// that is still running when the round's half hour is up uses up one of the five tries, so a slow check is returned;
+// the poll asks GitHub one question at a time, so a change handed over waits behind twenty seconds of questions.
 // Nothing here reaches GitHub: `gh` is a stand-in first on PATH, and the Git remote is a local folder.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -37,6 +38,11 @@ const { appendFileSync, readFileSync, writeFileSync } = require("node:fs");
 const { FAKE_GH_CALLS, FAKE_GH_ROUTES, FAKE_GH_STATUSES, FAKE_GH_BODIES } = process.env;
 const args = process.argv.slice(2);
 appendFileSync(FAKE_GH_CALLS, args.join(" ") + "\\n");
+if (process.env.FAKE_GH_SPANS) {
+  appendFileSync(process.env.FAKE_GH_SPANS, "b");
+  process.on("exit", () => appendFileSync(process.env.FAKE_GH_SPANS, "e"));
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+}
 const answer = JSON.parse(readFileSync(FAKE_GH_ROUTES, "utf8"))[args[1]];
 const written = /\\/statuses\\/(\\w+)$/.exec(args[1]);
 const asked = /\\/commits\\/(\\w+)\\/status\\?/.exec(args[1]);
@@ -84,6 +90,7 @@ process.env.FAKE_GH_ROUTES = routes;
 process.env.FAKE_GH_CALLS = calls;
 process.env.FAKE_GH_STATUSES = statuses;
 process.env.FAKE_GH_BODIES = bodies;
+process.env.AGENT_AUTOLOOP_REVIEW_SESSIONS = join(root, "review-sessions");
 writeFileSync(statuses, "");
 writeFileSync(bodies, "{}");
 /** What the stand-in answers from here on, by the path after `gh api`, and a clean list of what it was asked. */
@@ -272,6 +279,35 @@ test("an item whose label record can't be read does not hold up the others", asy
     ["example/app#1:0:aaa", "example/app#2:9:bbb"],
   );
 });
+test("the poll asks its questions together, not one after another", async () => {
+  const spans = join(root, "spans.txt");
+  writeFileSync(spans, "");
+  answers({
+    "repos/example/app/issues?state=all&labels=deliver&per_page=100": [
+      { number: 1, pull_request: {} },
+      { number: 2, pull_request: {} },
+    ],
+    "repos/example/app/issues?state=all&labels=ask-owner&per_page=100": [],
+    "repos/example/app/issues/1/events?per_page=100": [{ event: "labeled", id: 8, label: { name: "deliver" } }],
+    "repos/example/app/issues/2/events?per_page=100": [{ event: "labeled", id: 9, label: { name: "deliver" } }],
+    "repos/example/app/pulls/1": { state: "open", head: { sha: "aaa" } },
+    "repos/example/app/pulls/2": { state: "open", head: { sha: "bbb" } },
+  });
+  process.env.FAKE_GH_SPANS = spans;
+  try {
+    const events = await poll("example/app");
+    assert.deepEqual(
+      events.map((event) => event.id),
+      ["example/app#1:8:aaa", "example/app#2:9:bbb"],
+    );
+  } finally {
+    delete process.env.FAKE_GH_SPANS;
+  }
+  // Both label lists overlap, then both items' events and pull requests: never a question alone in flight throughout.
+  const trace = readFileSync(spans, "utf8");
+  assert.match(trace, /^bb/);
+  assert.match(trace, /bbbb/);
+});
 
 const reviewer = join(root, "reviewer.mjs");
 const plan = join(root, "plan.json");
@@ -439,7 +475,10 @@ test("a full check still running past the round's half hour comes back in a minu
     assert.equal(retry.at, new Date(started + 32 * 60_000).toISOString());
     // Handed off, the round carries the tries it had; under the hub's own retries it isn't a failed round at all.
     if (handedOff) {
-      assert.deepEqual(JSON.parse(retry.about), { head: code, github: 2, execution: 4 });
+      // ... and when this handoff began, so a check failing while it waits isn't taken for one that failed before it.
+      const { checkRerun, ...tries } = JSON.parse(retry.about);
+      assert.deepEqual(tries, { head: code, github: 2, execution: 4 });
+      assert.equal(checkRerun.head, code);
       assert.deepEqual(phases.at(-1), { phase: "retrying", detail: "checks" });
     }
     assert.notEqual(lastStatus("delivery")?.state, "failure");
@@ -510,9 +549,9 @@ appendFileSync(${JSON.stringify(notices)}, input + "\\n");
   assert.match(called, /pr edit 8 --repo example\/app --remove-label deliver,deliver-review/);
   assert.doesNotMatch(called, /pr ready/);
 });
-const dataLoss = [{ level: "挡上线", title: "数据会丢", how: "每次保存都会", text: "先修复" }];
+const dataLoss = [{ level: "高", title: "数据会丢", how: "每次保存都会", text: "先修复" }];
 
-test("a failed round in between does not open a commit with findings to another review", async () => {
+test("a failed round in between does not re-review an unanswered commit, and signing off 处理 lets the same commit proceed", async () => {
   startOver();
   reviewFinds(dataLoss);
   answers(delivering(openPr));
@@ -522,30 +561,34 @@ test("a failed round in between does not open a commit with findings to another 
   // The settings can't be read this time, and the failure goes on the delivery status over what the review wrote there.
   answers({ ...delivering(openPr), [settingsPath]: { fail: "HTTP 502" } });
   await assert.rejects(() => run("example/app", about(8), true), /HTTP 502/);
-  assert.doesNotMatch(lastStatus("delivery").description, /审查发现问题/);
-  // A review now would miss the problem, and nothing else would stand between it and the merge.
+  assert.doesNotMatch(lastStatus("delivery").description, /审查清单已出/);
+  // An unanswered commit is still blocked until the lead writes 处理：, without running a second review.
   reviewFinds([]);
   answers(delivering(openPr));
   const third = await run("example/app", about(8), true).catch((error) => error.message);
   assert.equal(timesReviewed(), 1);
   assert.equal(lastStatus("my-review").state, "failure");
-  assert.match(third, /第 1 条还没有处理/);
-  // Answering the finding without a new commit still waits for a fix.
+  assert.match(third, /第 1 条还没有写处理决定/);
+  // Once the lead signs off 不改 with a reason on the same commit, no dummy commit or second review is required.
   const written = JSON.parse(readFileSync(bodies, "utf8"));
   const key = "repos/example/app/pulls/8";
-  writeFileSync(bodies, JSON.stringify({ ...written, [key]: written[key].replace("处理：", "处理：不改") }));
+  writeFileSync(
+    bodies,
+    JSON.stringify({ ...written, [key]: written[key].replace(/处理：$/m, "处理：不改，已核实是预期行为") }),
+  );
   answers(delivering(openPr));
   const fourth = await run("example/app", about(8), true).catch((error) => error.message);
   assert.equal(timesReviewed(), 1);
-  assert.match(fourth, /修复/);
+  assert.doesNotMatch(String(fourth), /第 1 条|审查清单已出|恢复.*审查记录/);
+  assert.match(readFileSync(calls, "utf8"), /actions\/workflows\/check\.yml\/runs/);
 });
-test("a suggestion alone is recorded and doesn't hold the change back", async () => {
+test("a low-risk finding alone is recorded for reference and does not pause delivery", async () => {
   startOver();
-  reviewFinds([{ level: "建议", title: "可以更好", how: "两个人同一秒改同一行时", text: "后写的盖掉先写的" }]);
+  reviewFinds([{ level: "低", title: "可以更好", how: "两个人同一秒改同一行时", text: "后写的盖掉先写的" }]);
   answers(delivering(openPr));
   const result = await run("example/app", about(8), true).catch((error) => error.message);
   assert.equal(timesReviewed(), 1);
-  assert.doesNotMatch(String(result), /审查发现问题/);
+  assert.doesNotMatch(String(result), /审查清单已出/);
   assert.match(JSON.parse(readFileSync(bodies, "utf8"))["repos/example/app/pulls/8"], /可以更好/);
   assert.notEqual(lastStatus("my-review")?.state, "failure");
 });

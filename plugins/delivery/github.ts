@@ -1,6 +1,6 @@
 // The delivery's way to GitHub: the signed-in `gh`, conditional ETag caching (304 = zero rate-limit cost), and bare
 // Git objects fetched into a scratch folder.
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
@@ -9,6 +9,8 @@ import { parseIncludedHttp, readCached, writeCached } from "./etag.ts";
 import { createMergeLock } from "./merge-lock.ts";
 import { git, liveRelease, releaseRequired, REPO } from "./project.ts";
 import { readSharedPolicy, reviewDelivery } from "./review.ts";
+import { ledger } from "./review-ledger.ts";
+import { cleanupReviewSession, defaultSessionDir } from "./review-sessions.ts";
 
 const LONGEST_WAIT = 1800000;
 // Fast adaptive polling: ETag 304 Not Modified costs zero rate-limit quota, so polling every 5s (then 10s after 2 min)
@@ -30,43 +32,56 @@ export type DeliveryOptions = {
   mergeLock?: boolean;
   lockDir?: string;
   cacheDir?: string;
+  sessionDir?: string;
 };
+
+const GH = { encoding: "utf8", timeout: 60000, maxBuffer: 32 * 1024 * 1024 } as const;
+function ghFailure(error: unknown) {
+  const stderr = (error as { stderr?: string }).stderr?.trim();
+  return stderr && /\bHTTP 5\d\d\b|Something went wrong while executing your query/.test(stderr)
+    ? new GitHubHiccup(stderr)
+    : error;
+}
 
 export function gh(args: string[], input?: object) {
   const stdin = input === undefined ? undefined : JSON.stringify(input);
   try {
-    return execFileSync("gh", args, {
-      input: stdin,
-      encoding: "utf8",
-      timeout: 60000,
-      maxBuffer: 32 * 1024 * 1024,
-      stdio: ["pipe", "pipe", "pipe"],
-    }).trim();
+    return execFileSync("gh", args, { ...GH, input: stdin, stdio: ["pipe", "pipe", "pipe"] }).trim();
   } catch (error) {
-    const stderr = (error as { stderr?: string }).stderr?.trim();
-    if (stderr && /\bHTTP 5\d\d\b|Something went wrong while executing your query/.test(stderr))
-      throw new GitHubHiccup(stderr);
-    throw error;
+    throw ghFailure(error);
   }
 }
 
-function ghGetCached(endpoint: string, cacheDir?: string): { text: string; headers?: Map<string, string> } {
+/** The same call without holding the process, so several questions can be out at once. */
+function ghTogether(args: string[]) {
+  return new Promise<string>((resolve, reject) => {
+    execFile("gh", args, GH, (error, stdout, stderr) =>
+      error ? reject(ghFailure(Object.assign(error, { stdout, stderr }))) : resolve(stdout.trim()),
+    ).stdin?.end();
+  });
+}
+
+function cachedArgs(endpoint: string, cacheDir?: string) {
   const cached = readCached(endpoint, cacheDir);
   const args = ["api", endpoint, "--method", "GET", "-i", ...(cached ? ["-H", `If-None-Match: ${cached.etag}`] : [])];
-  let raw: string;
-  try {
-    raw = gh(args);
-  } catch (error) {
-    // Real `gh api -i` exits with status 1 and stderr `gh: HTTP 304` on 304 Not Modified.
-    const err = error as { stdout?: string; stderr?: string };
-    const stdout = typeof err.stdout === "string" ? err.stdout.trim() : "";
-    const stderr = typeof err.stderr === "string" ? err.stderr : "";
-    const parsed = stdout ? parseIncludedHttp(stdout) : null;
-    if (cached && (parsed?.status === 304 || /\bHTTP\s+304\b/i.test(stderr))) {
-      return { text: cached.body, headers: parsed?.headers ?? new Map() };
-    }
-    throw error;
+  return { cached, args };
+}
+type Cached = ReturnType<typeof readCached>;
+type Answer = { text: string; headers?: Map<string, string> };
+
+/** Real `gh api -i` exits with status 1 and stderr `gh: HTTP 304` on 304 Not Modified. */
+function notModified(cached: Cached, error: unknown): Answer {
+  const err = error as { stdout?: string; stderr?: string };
+  const stdout = typeof err.stdout === "string" ? err.stdout.trim() : "";
+  const stderr = typeof err.stderr === "string" ? err.stderr : "";
+  const parsed = stdout ? parseIncludedHttp(stdout) : null;
+  if (cached && (parsed?.status === 304 || /\bHTTP\s+304\b/i.test(stderr))) {
+    return { text: cached.body, headers: parsed?.headers ?? new Map() };
   }
+  throw error;
+}
+
+function answered(endpoint: string, cached: Cached, raw: string, cacheDir?: string): Answer {
   const parsed = parseIncludedHttp(raw);
   if (!parsed) return { text: raw };
   if (parsed.status === 304 && cached) return { text: cached.body, headers: parsed.headers };
@@ -76,6 +91,28 @@ function ghGetCached(endpoint: string, cacheDir?: string): { text: string; heade
     writeCached(endpoint, etag, parsed.body, cacheDir);
   }
   return { text: parsed.body, headers: parsed.headers };
+}
+
+function ghGetCached(endpoint: string, cacheDir?: string): Answer {
+  const { cached, args } = cachedArgs(endpoint, cacheDir);
+  let raw: string;
+  try {
+    raw = gh(args);
+  } catch (error) {
+    return notModified(cached, error);
+  }
+  return answered(endpoint, cached, raw, cacheDir);
+}
+
+async function ghGetCachedTogether(endpoint: string, cacheDir?: string): Promise<Answer> {
+  const { cached, args } = cachedArgs(endpoint, cacheDir);
+  let raw: string;
+  try {
+    raw = await ghTogether(args);
+  } catch (error) {
+    return notModified(cached, error);
+  }
+  return answered(endpoint, cached, raw, cacheDir);
 }
 
 export function github(repo: string, cacheDir?: string) {
@@ -96,21 +133,34 @@ export function github(repo: string, cacheDir?: string) {
   };
 }
 
-export function pages(repo: string, path: string, cacheDir?: string): any[] {
-  if (!REPO.test(repo)) throw new Error("仓库要写成 owner/name");
-  const endpoint = `repos/${repo}/${path}`;
-  const { text, headers } = ghGetCached(endpoint, cacheDir);
-  if (!headers) {
-    // Plain JSON from a non-HTTP shim (or --slurp compatible array).
-    const data = text ? JSON.parse(text) : [];
-    return Array.isArray(data) ? data.flat() : [];
-  }
-  const link = headers.get("link") ?? "";
-  if (/\brel="next"/.test(link)) {
-    return JSON.parse(gh(["api", endpoint, "--paginate", "--slurp"])).flat();
-  }
+function listed({ text, headers }: Answer): { rows: any[]; more: boolean } {
   const data = text ? JSON.parse(text) : [];
-  return Array.isArray(data) ? data : [];
+  // Without headers it is plain JSON from a non-HTTP shim (or a --slurp compatible array).
+  if (!headers) return { rows: Array.isArray(data) ? data.flat() : [], more: false };
+  if (/\brel="next"/.test(headers.get("link") ?? "")) return { rows: [], more: true };
+  return { rows: Array.isArray(data) ? data : [], more: false };
+}
+
+function endpointOf(repo: string, path: string) {
+  if (!REPO.test(repo)) throw new Error("仓库要写成 owner/name");
+  return `repos/${repo}/${path}`;
+}
+
+export function pages(repo: string, path: string, cacheDir?: string): any[] {
+  const endpoint = endpointOf(repo, path);
+  const { rows, more } = listed(ghGetCached(endpoint, cacheDir));
+  return more ? JSON.parse(gh(["api", endpoint, "--paginate", "--slurp"])).flat() : rows;
+}
+
+/** pages and a single read for callers that ask several questions at once (the poll). */
+export async function pagesTogether(repo: string, path: string, cacheDir?: string): Promise<any[]> {
+  const endpoint = endpointOf(repo, path);
+  const { rows, more } = listed(await ghGetCachedTogether(endpoint, cacheDir));
+  return more ? JSON.parse(await ghTogether(["api", endpoint, "--paginate", "--slurp"])).flat() : rows;
+}
+export async function readTogether(repo: string, path: string, cacheDir?: string): Promise<any> {
+  const { text } = await ghGetCachedTogether(endpointOf(repo, path), cacheDir);
+  return text ? JSON.parse(text) : {};
 }
 
 const commitSha = /^[a-f0-9]{40}$/;
@@ -152,8 +202,17 @@ export function createIO(repo: string, folder: string, options: DeliveryOptions 
   const review: NonNullable<DeliveryIO["review"]> = (pr, config, main) => checkReview(pr, config, main, false);
   const verifyReview: NonNullable<DeliveryIO["verifyReview"]> = (pr, config, main) =>
     checkReview(pr, config, main, true);
+  const sessionDir = options.sessionDir ?? defaultSessionDir();
   async function checkReview(pr: any, config: Parameters<DeliveryIO["review"]>[1], main: string, verifyOnly: boolean) {
     fetchObjects(main, pr.head.sha);
+    const previousHead = ledger(pr.body).rounds.at(-1)?.head;
+    if (previousHead && commitSha.test(previousHead) && previousHead !== pr.head.sha) {
+      try {
+        fetchObjects(previousHead);
+      } catch {
+        /* a garbage-collected force-pushed commit is simply treated as absent */
+      }
+    }
     const policy = options.reviewPolicy
       ? await readSharedPolicy(options.reviewPolicy, (r) => github(r, options.cacheDir))
       : undefined;
@@ -164,6 +223,8 @@ export function createIO(repo: string, folder: string, options: DeliveryOptions 
       reviewerId: () => (reviewer ??= Number(gh(["api", "user", "--jq", ".id"]))),
       verifyOnly,
       onReview: () => options.report?.("reviewing", pr.head.sha),
+      repo,
+      sessionDir,
     });
   }
   const kit =
@@ -175,6 +236,7 @@ export function createIO(repo: string, folder: string, options: DeliveryOptions 
     api,
     review,
     verifyReview,
+    cleanupReview: (number) => cleanupReviewSession(repo, number, sessionDir),
     reviewStatus: options.reviewStatus,
     report: options.report,
     now: Date.now,

@@ -19,6 +19,9 @@ export type DeliveryIO = {
   withMergeLock?<T>(fn: () => Promise<T>): Promise<T>;
   now?(): number;
   checkRecovery?: { head: string; after: number };
+  /** When this handoff of the commit began, and the run attempt it asked GitHub to repeat: kept across its retries. */
+  checkRerun?: { head: string; began: number; run?: number; attempt?: number };
+  cleanupReview?(number: number): void;
   reviewStatus?: string;
   report?: DeliveryReport;
 };
@@ -63,7 +66,7 @@ export class ChecksStillRunning extends Error {
   }
 }
 
-const FINDINGS = "审查发现问题，修复后推新提交才会重审";
+const FINDINGS = "审查清单已出，请逐条核实并写明处理决定后再交付";
 const STALL = 10 * 60_000;
 const labels = (pr: any) => new Set<string>((pr.labels ?? []).map((label: any) => label.name));
 const newestFirst = (a: any, b: any) => b.id - a.id;
@@ -183,7 +186,7 @@ export async function deliver(
   testLocalHealth = false,
 ): Promise<Delivered> {
   const reviewOnly = async (pr: any): Promise<Delivered> => {
-    const summary = "审查通过，未合并或发布";
+    const summary = "审查完成，未发现待处理的高/中风险问题，未合并或发布";
     await status(io, pr.head.sha, "delivery", "success", summary);
     await clearLabels(number, pr, io);
     await io.report?.("reviewed", pr.head.sha);
@@ -227,6 +230,7 @@ export async function deliver(
   // before Ship tracking (waitLive) or while waiting on external approval (auto_merge).
   let round = 0;
   let heldLock = false;
+  if (io.checkRerun?.head !== head) io.checkRerun = { head, began: io.now?.() ?? Date.now() };
   let prechecked: {
     head: string;
     base: string;
@@ -246,9 +250,13 @@ export async function deliver(
       let after = io.checkRecovery?.head === head ? io.checkRecovery.after : 0;
       let checkStartedAt = io.now?.() ?? Date.now();
       let readyTriggered = false;
-      const canReusePrecheck = inLock && prechecked && prechecked.head === head && prechecked.base === base;
+      // A project whose main does not ask for an up-to-date branch (check.follow_main: false) keeps the check it has:
+      // main moving on after the first sync starts no second sync and no second check.
+      const follows = config.check.follow_main !== false;
+      const canReusePrecheck =
+        inLock && prechecked && prechecked.head === head && (prechecked.base === base || !follows);
       if (canReusePrecheck) {
-        ({ reviewed, exempt, after, checkStartedAt } = prechecked!);
+        ({ base, reviewed, exempt, after, checkStartedAt } = prechecked!);
         prechecked = null;
         readyTriggered = true;
       } else {
@@ -310,7 +318,7 @@ export async function deliver(
           await status(io, head, "delivery", "failure", FINDINGS);
           // Last: once this stands nothing reviews the commit again, so a failed write must not keep the findings from going out.
           await status(io, head, config.review.status, "failure", FINDINGS);
-          return { summary: "审查发现问题，尚未合并", findings, head };
+          return { summary: "审查清单已出，待负责人核实处理", findings, head };
         }
         if (labels(current).has("deliver-review")) {
           if (!exempt) return reviewOnly(current);
@@ -370,6 +378,46 @@ export async function deliver(
             continue;
           }
           if (state === "failed") {
+            // Failed before this handoff began: the delivery was asked for again on the same commit (a flaky check, a
+            // description put right), so the failed jobs run once more and that result decides. One that fails during
+            // this handoff is the answer.
+            const now = io.now?.() ?? Date.now();
+            if (io.checkRerun?.head !== head) io.checkRerun = { head, began: now };
+            const asked = io.checkRerun;
+            const stale = await newestCheck(head, config, io);
+            const shown = () => {
+              // The poll's own limit is for a check that never ends, not for the moment a re-run takes to show.
+              return io.wait().catch(() => {});
+            };
+            if (asked.run === undefined && stale && Date.parse(stale.updated_at) < asked.began) {
+              await stopAuto();
+              try {
+                await io.api(`actions/runs/${stale.id}/rerun-failed-jobs`, {}, "POST");
+              } catch (error) {
+                // GitHub refusing the re-run (too old a run) leaves the failure as the answer. Anything else is GitHub
+                // or the network in trouble: tried again like any other step, with the handoff's beginning kept.
+                const said = `${(error as { stderr?: unknown })?.stderr ?? ""} ${(error as Error)?.message ?? ""}`;
+                if (!/\bHTTP 4\d\d\b/.test(said)) throw error;
+                throw new DeliveryRefusal(
+                  `完整检查没有通过。查看 https://github.com/${repo}/pull/${number}/checks`,
+                  head,
+                );
+              }
+              io.checkRerun = { ...asked, run: stale.id, attempt: stale.run_attempt ?? 1 };
+              checkStartedAt = now;
+              await shown();
+              continue;
+            }
+            // Asked, and GitHub still lists the attempt that failed: the new one has not shown yet.
+            if (
+              stale &&
+              stale.id === asked.run &&
+              (stale.run_attempt ?? 1) <= asked.attempt! &&
+              now - checkStartedAt < STALL
+            ) {
+              await shown();
+              continue;
+            }
             throw new DeliveryRefusal(`完整检查没有通过。查看 https://github.com/${repo}/pull/${number}/checks`, head);
           }
           if (state === "passed" || pr.auto_merge) {
@@ -378,7 +426,7 @@ export async function deliver(
               prechecked = { head, base, reviewed, exempt, after, checkStartedAt };
               return "need_lock";
             }
-            if ((await io.api("git/ref/heads/main")).object.sha !== base) {
+            if (config.check.follow_main !== false && (await io.api("git/ref/heads/main")).object.sha !== base) {
               await stopAuto();
               if (round < 3) continue rounds;
               throw new Error("main 已前进，稍后重新同步和检查");
@@ -466,6 +514,7 @@ export async function deliver(
     }
   }
   if (stage !== "done" && stage !== "need_lock") return stage;
+  io.cleanupReview?.(number);
   const merge = pr.merge_commit_sha;
   const shipped = await waitLive(merge, config, io, pr.head.sha);
   const summary = !shipped

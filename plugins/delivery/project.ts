@@ -6,7 +6,7 @@ export type Settings = {
   repo: string;
   internal: string[];
   admin_merge: string[];
-  check: { workflow: string; job: string; ready_after_review?: boolean };
+  check: { workflow: string; job: string; ready_after_review?: boolean; follow_main?: boolean };
   ship: { workflow: string };
   review: {
     points: string;
@@ -69,6 +69,7 @@ export function settings(value: any, testLocalHealth = false): Settings {
   }
   if (value.check?.job !== undefined && (typeof value.check.job !== "string" || !value.check.job)) bad();
   if (value.check?.ready_after_review !== undefined && typeof value.check.ready_after_review !== "boolean") bad();
+  if (value.check?.follow_main !== undefined && typeof value.check.follow_main !== "boolean") bad();
   if (health) {
     const url = new URL(health.url);
     const secure =

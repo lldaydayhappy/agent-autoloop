@@ -47,6 +47,7 @@ async function handoff(
   const previous = retryState(timers);
   let head = previous?.head ?? "";
   if (previous?.checkAfter !== undefined) io.checkRecovery = { head, after: previous.checkAfter };
+  if (previous?.checkRerun) io.checkRerun = previous.checkRerun;
   let pr: any;
   const notify = options.notifyCommand;
   const sendBack = async (reason: string, detail: string): Promise<HandoffResult> => {
@@ -86,6 +87,7 @@ async function handoff(
       return { text: "没事可做：没有待交付的标记", exit: 2 };
     }
     if (pr.state === "closed" && !pr.merged_at) {
+      io.cleanupReview?.(number);
       await status(io, head, "delivery", "failure", "合并请求已关闭，未合并或发布");
       gh(["pr", "edit", String(number), "--repo", repo, "--remove-label", "deliver,deliver-review,deliver-attended"]);
       await io.report?.("returned", head, { detail: "closed" });
@@ -101,7 +103,7 @@ async function handoff(
     if (error instanceof DeliverySuperseded) return { text: error.message, exit: 2 };
     if (error instanceof ChecksStillRunning) {
       await io.report?.("retrying", error.head, { detail: "checks" });
-      return { text: STILL_RUNNING, retry: waitHandoff(timers, error.head, Date.now(), io.checkRecovery) };
+      return { text: STILL_RUNNING, retry: waitHandoff(timers, error.head, Date.now(), io) };
     }
     if (error instanceof DeliveryRefusal) {
       head = error.head ?? head;
@@ -119,14 +121,7 @@ async function handoff(
     const said = String((error as { stderr?: unknown })?.stderr ?? "").trim() || message;
     const cause = [...(said.split("\n").find((line) => line.trim()) ?? "").trim()].slice(0, 60).join("");
     const canReturn = !!pr && hasLabel(pr, "deliver");
-    const retry = retryHandoff(
-      timers,
-      head,
-      hiccup,
-      Date.now(),
-      canReturn || options.direct === true,
-      io.checkRecovery,
-    );
+    const retry = retryHandoff(timers, head, hiccup, Date.now(), canReturn || options.direct === true, io);
     if (retry) {
       if (head) await io.report?.("retrying", head, { detail: hiccup ? "github" : "execution" });
       return {
@@ -142,7 +137,7 @@ async function handoff(
       );
     } catch {
       if (options.direct) return { text: "暂时写不回交付结果，请稍后重交", exit: 2 };
-      const retry = retryHandoff(timers, head, hiccup, Date.now(), false, io.checkRecovery)!;
+      const retry = retryHandoff(timers, head, hiccup, Date.now(), false, io)!;
       return { text: "暂时写不回交付结果，一分钟后接着查", retry };
     }
   }
