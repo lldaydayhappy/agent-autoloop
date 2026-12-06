@@ -1012,3 +1012,76 @@ test("a completed delivery ignores later queued/failed releases; a successor nee
   io.live = async () => ({ sha: "later", release: "later" });
   await waitLive("merged", config, io);
 });
+
+test("full check starts before review by default and waits until after review when ready_after_review is set", async () => {
+  for (const readyAfterReview of [false, true]) {
+    const { io, state } = fixture();
+    state.pr.draft = true;
+    const order: string[] = [];
+    const baseApi = io.api;
+    const cfg = settings({
+      repo: "example/app",
+      internal: ["docs/**/*.md"],
+      check: { workflow: "check.yml", job: "check", ...(readyAfterReview ? { ready_after_review: true } : {}) },
+      review: { points: "AGENTS.md", status: "my-review" },
+    });
+    const runs = [{ ...run(1, "head"), event: "pull_request" }];
+    io.api = async (path, body, method) => {
+      if (path.startsWith("contents/ops/delivery.json"))
+        return { content: Buffer.from(JSON.stringify(cfg)).toString("base64") };
+      if (path === "pulls/1/ready") {
+        order.push("ready");
+        state.pr.draft = false;
+        runs.push({ ...run(2, "head"), event: "pull_request" });
+        return {};
+      }
+      if (path.startsWith("actions/workflows/check.yml")) return { workflow_runs: runs };
+      if (path.startsWith("actions/runs/"))
+        return { jobs: [{ name: "check", conclusion: "success", status: "completed" }] };
+      return baseApi(path, body, method);
+    };
+    io.review = async () => {
+      order.push("review");
+      return [];
+    };
+    assert.equal((await deliver("example/app", 1, io)).merged, "merged");
+    assert.deepEqual(order, readyAfterReview ? ["review", "ready"] : ["ready", "review"]);
+  }
+});
+
+test("withMergeLock leaves review, initial check and Ship outside the per-repo lock", async () => {
+  const { io, state } = fixture();
+  const events: string[] = [];
+  let locked = false;
+  io.withMergeLock = async (fn) => {
+    events.push("lock:enter");
+    locked = true;
+    try {
+      return await fn();
+    } finally {
+      locked = false;
+      events.push("lock:exit");
+    }
+  };
+  io.review = async () => {
+    events.push(`review:locked=${locked}`);
+    return [];
+  };
+  const baseMerge = io.merge;
+  io.merge = async (target, cfg) => {
+    events.push(`merge:locked=${locked}`);
+    await baseMerge(target, cfg);
+  };
+  io.live = async () => {
+    events.push(`live:locked=${locked}`);
+    return { sha: "merged", release: "merged" };
+  };
+  assert.equal((await deliver("example/app", 1, io)).merged, "merged");
+  assert.deepEqual(events, [
+    "review:locked=false",
+    "lock:enter",
+    "merge:locked=true",
+    "lock:exit",
+    "live:locked=false",
+  ]);
+});

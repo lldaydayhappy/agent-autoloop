@@ -325,7 +325,8 @@ export async function reviewDelivery(
   if (latestRound) {
     const proofs = latestRound.head === head ? headProofs : trustedProofs(options, pr.number, latestRound.head);
     const proof = proofs.get(proofContext(pr.number, latestRound));
-    if (proof?.description !== latestRound.digest || !["pending", "success"].includes(proof.state)) return restore;
+    const matchesDigest = proof?.description === latestRound.digest || proof?.description === latestRound.legacyDigest;
+    if (!matchesDigest || !["pending", "success"].includes(proof.state)) return restore;
     if (proof.state === "pending") await writeProof(options, pr.number, latestRound, "success");
   }
   for (const [context, proof] of headProofs) {

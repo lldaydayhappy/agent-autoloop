@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { waitLive } from "../plugins/delivery/delivery.ts";
-import { createIO, github, isGitHubHiccup, type DeliveryOptions } from "../plugins/delivery/github.ts";
+import { createIO, github, isGitHubHiccup, pages, type DeliveryOptions } from "../plugins/delivery/github.ts";
 import { poll } from "../plugins/delivery/poll.ts";
 import { settings } from "../plugins/delivery/project.ts";
 import { run } from "../plugins/delivery/run.ts";
@@ -43,6 +43,11 @@ const asked = /\\/commits\\/(\\w+)\\/status\\?/.exec(args[1]);
 const listing = /\\/commits\\/(\\w+)\\/statuses\\?/.exec(args[1]);
 const pr = /\\/pulls\\/\\d+$/.test(args[1]);
 if (args[1] === "user") { console.log("42"); process.exit(0); }
+if (answer?.raw !== undefined) {
+  process.stdout.write(answer.raw);
+  if (answer.stderr) console.error(answer.stderr);
+  process.exit(answer.exitCode ?? 0);
+}
 if (answer?.fail || (answer === undefined && !written && !asked && !listing)) {
   console.error(answer?.fail ?? "gh: Not Found (HTTP 404)");
   process.exit(1);
@@ -558,4 +563,84 @@ test("a failed release is a plain failure", async () => {
   await assert.rejects(() => run("example/app", about(8), true), /发布没有通过/);
   assert.equal(lastStatus("delivery").state, "failure");
   assert.equal(timesReviewed(), 0);
+});
+
+test("ETag 304 responses reuse cached bodies and merge lock serializes callers while reclaiming dead PIDs", async () => {
+  const { parseIncludedHttp, readCached, writeCached } = await import("../plugins/delivery/etag.ts");
+  const { createMergeLock } = await import("../plugins/delivery/merge-lock.ts");
+  const cacheDir = join(root, "etag-cache");
+  const http200 = parseIncludedHttp('HTTP/2.0 200 OK\r\nETag: "abc123"\r\n\r\n{"ok":true}');
+  assert.equal(http200?.status, 200);
+  assert.equal(http200?.headers.get("etag"), '"abc123"');
+  writeCached("repos/example/app/pulls/1", http200!.headers.get("etag")!, http200!.body, cacheDir);
+  assert.equal(readCached("repos/example/app/pulls/1", cacheDir)?.body, '{"ok":true}');
+  assert.equal(parseIncludedHttp('{"plain":true}'), null);
+
+  const lockRoot = join(root, "locks");
+  const staleDir = join(lockRoot, "example--app.lock");
+  mkdirSync(staleDir, { recursive: true });
+  writeFileSync(join(staleDir, "owner.json"), JSON.stringify({ pid: 99999999, at: Date.now() }));
+  const lock = createMergeLock("example/app", lockRoot);
+  const trace: string[] = [];
+  await Promise.all([
+    lock(async () => {
+      trace.push("a:in");
+      await new Promise((r) => setTimeout(r, 60));
+      trace.push("a:out");
+    }),
+    lock(async () => {
+      trace.push("b:in");
+      trace.push("b:out");
+    }),
+  ]);
+  assert.equal(trace[0].slice(0, 1), trace[1].slice(0, 1));
+  assert.equal(trace[2].slice(0, 1), trace[3].slice(0, 1));
+  assert.notEqual(trace[0].slice(0, 1), trace[2].slice(0, 1));
+});
+
+test("github and pages handle real gh api exit code 1 with HTTP 304 Not Modified from cache", async () => {
+  const cacheDir = join(root, "etag-304-exit1");
+  answers({
+    "repos/example/app/issues?state=open&labels=deliver&per_page=100": {
+      raw: 'HTTP/2.0 200 OK\nEtag: W/"v1"\r\n\r\n[{"number":107}]',
+    },
+  });
+  assert.deepEqual(pages("example/app", "issues?state=open&labels=deliver&per_page=100", cacheDir), [{ number: 107 }]);
+  answers({
+    "repos/example/app/issues?state=open&labels=deliver&per_page=100": {
+      raw: 'HTTP/2.0 304 Not Modified\nEtag: "v1"\r\n\r\n',
+      stderr: "gh: HTTP 304",
+      exitCode: 1,
+    },
+  });
+  assert.deepEqual(pages("example/app", "issues?state=open&labels=deliver&per_page=100", cacheDir), [{ number: 107 }]);
+  assert.match(readFileSync(calls, "utf8"), /If-None-Match: W\/"v1"/);
+
+  const api = github("example/app", cacheDir);
+  answers({
+    "repos/example/app/pulls/107": {
+      raw: 'HTTP/2.0 200 OK\nEtag: "p1"\r\n\r\n{"number":107,"state":"open"}',
+    },
+  });
+  assert.equal((await api("pulls/107")).number, 107);
+  answers({
+    "repos/example/app/pulls/107": {
+      raw: "",
+      stderr: "gh: HTTP 304",
+      exitCode: 1,
+    },
+  });
+  assert.equal((await api("pulls/107")).number, 107);
+});
+
+test("enableAuto falls back to direct squash merge when GitHub GraphQL reports unstable or clean status", async () => {
+  answers({
+    merge: { fail: "GraphQL: Pull request Pull request is in unstable status (enablePullRequestAutoMerge)" },
+    "repos/example/app/pulls/8/merge": { merged: true },
+  });
+  const io = ioIn("unstable-auto", { autoMerge: true });
+  await io.enableAuto!(openPr);
+  const called = readFileSync(calls, "utf8");
+  assert.match(called, /pr merge 8 --repo example\/app --auto --squash/);
+  assert.match(called, /api repos\/example\/app\/pulls\/8\/merge --method PUT/);
 });

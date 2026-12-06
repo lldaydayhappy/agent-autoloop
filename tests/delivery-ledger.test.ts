@@ -43,6 +43,60 @@ test("a shared policy is read from main and can ask the same reviewer twice", as
   );
 });
 
+test("a shared policy with low_risk uses fast review on ordinary paths and full default review on high-risk paths", async () => {
+  const policy = await readSharedPolicy("example/config:policy.json", () => async () => ({
+    content: Buffer.from(
+      JSON.stringify({
+        trusted_submitters: [1],
+        reviewers: {
+          codex: { model: "gpt-6.2-sol", effort: "high" },
+          "codex-fast": { model: "gpt-6.2-sol", effort: "low" },
+        },
+        default: ["codex"],
+        low_risk: ["codex-fast"],
+        agents: { codex: [] },
+      }),
+    ).toString("base64"),
+  }));
+  const config = settings({ repo: "example/app", internal: [], review: { points: "AGENTS.md" } });
+  assert.deepEqual(selectReview(config, "codex", false, policy), []);
+  assert.deepEqual(
+    selectReview(config, "codex", true, policy).map((r) => `${r.name}@${r.effort}`),
+    ["codex@high"],
+  );
+  assert.deepEqual(
+    selectReview(config, "claude", false, policy).map((r) => `${r.name}@${r.effort}`),
+    ["codex-fast@low"],
+  );
+  assert.deepEqual(
+    selectReview(config, "claude", true, policy).map((r) => `${r.name}@${r.effort}`),
+    ["codex@high"],
+  );
+  assert.deepEqual(
+    selectReview(config, null, false, policy).map((r) => `${r.name}@${r.effort}`),
+    ["codex-fast@low"],
+  );
+});
+
+test("multi-line 处理 replies and whitespace tweaks keep the review proof valid, while editing a finding invalidates it", () => {
+  const base = ledger("## 说明\n原文");
+  const rendered = renderRound(base, "codex/gpt-6.2-sol", ["high"], "0123456789ab", [
+    { level: "block", title: "app.ts:1 越权", how: "直接访问即可", text: "绕过鉴权" },
+    { level: "suggest", title: "小优化", how: "偶尔发生", text: "可改可不改" },
+  ]);
+  const original = base.append(rendered);
+  const originalDigest = ledger(original).rounds[0].digest;
+  const multilineReply = original
+    .replace("## Codex 审查", "## Codex 审查   ")
+    .replace("   处理：", "  处理：已修复鉴权检查。\n    - 检查：新增 guard-auth 测试\n    - 核实：本地通过");
+  const parsed = ledger(multilineReply);
+  assert.equal(parsed.rounds.length, 1);
+  assert.equal(parsed.rounds[0].digest, originalDigest);
+  assert.deepEqual(parsed.unhandled, []);
+  const tampered = multilineReply.replace("绕过鉴权", "无关紧要");
+  assert.notEqual(ledger(tampered).rounds[0].digest, originalDigest);
+});
+
 test("the description holds the review across retries; only blocking findings return the change, and after two rounds a newer answered commit goes on unreviewed", async () => {
   const root = mkdtempSync(join(tmpdir(), "agent-autoloop-ledger-"));
   try {

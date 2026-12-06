@@ -1,6 +1,7 @@
 // A coalesced answer or a source event named timer.due must not look like a dispensable model check.
 // Missing usage, failed attempts and repeated polls of one run must not inflate the estimated savings, and a
-// figure nobody reported must be said as unreported instead of printed as a measured zero.
+// figure nobody reported must be said as unreported instead of printed as a measured zero. A lone recheck is
+// one round, so it must not be announced as repeated ones.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { wakeupReport, wakeupText, type HistoryRun } from "../cli/wakeups.ts";
@@ -43,6 +44,24 @@ test("two pure rechecks point to their run numbers, without guessing unreported 
     assert.deepEqual(checks.examples, [3, 2]);
     assert.deepEqual(checks.uncachedInput, { sum: 0, reported: 0 });
     assert.match(wakeupText(report), /多次到期复查/);
+    // The advice is for a run that keeps coming back. One recheck round is not "repeated", so the same
+    // wording must stay off the report built from the newest run alone.
+    const lone = await wakeupReport(
+      {
+        state: async () => {
+          throw Error("unexpected");
+        },
+        ruleRuns: async () => ({ runs: records.slice(0, 1), nextBefore: null }),
+        why: async () => world.log,
+      },
+      "one",
+      100,
+    );
+    assert.deepEqual(
+      lone.groups.map((group) => [group.cause, group.rounds]),
+      [["recheck", 1]],
+    );
+    assert.doesNotMatch(wakeupText(lone), /多次到期复查/);
   } finally {
     world.view.close();
   }

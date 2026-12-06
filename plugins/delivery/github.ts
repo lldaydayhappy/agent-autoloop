@@ -1,15 +1,21 @@
-// The delivery's way to GitHub: the signed-in `gh`, and bare Git objects fetched into a scratch folder.
+// The delivery's way to GitHub: the signed-in `gh`, conditional ETag caching (304 = zero rate-limit cost), and bare
+// Git objects fetched into a scratch folder.
 import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import type { DeliveryIO, DeliveryReport } from "./delivery.ts";
+import { parseIncludedHttp, readCached, writeCached } from "./etag.ts";
+import { createMergeLock } from "./merge-lock.ts";
 import { git, liveRelease, releaseRequired, REPO } from "./project.ts";
 import { readSharedPolicy, reviewDelivery } from "./review.ts";
 
 const LONGEST_WAIT = 1800000;
-// Several deliveries share one account's 5,000 requests an hour, and a check loop asks three things each time round.
-const POLL = 30_000;
+// Fast adaptive polling: ETag 304 Not Modified costs zero rate-limit quota, so polling every 5s (then 10s after 2 min)
+// cuts check/sync/ship latency by 3-6x without exhausting the 5,000/hr user API budget.
+const POLL_FAST = 5_000;
+const POLL_STEADY = 10_000;
+const FAST_WINDOW = 120_000;
 class GitHubHiccup extends Error {}
 export function isGitHubHiccup(error: unknown): boolean {
   return error instanceof GitHubHiccup || (error instanceof Error && !!error.cause && isGitHubHiccup(error.cause));
@@ -21,6 +27,9 @@ export type DeliveryOptions = {
   reviewPolicy?: string;
   reviewStatus?: string;
   report?: DeliveryReport;
+  mergeLock?: boolean;
+  lockDir?: string;
+  cacheDir?: string;
 };
 
 export function gh(args: string[], input?: object) {
@@ -41,7 +50,35 @@ export function gh(args: string[], input?: object) {
   }
 }
 
-export function github(repo: string) {
+function ghGetCached(endpoint: string, cacheDir?: string): { text: string; headers?: Map<string, string> } {
+  const cached = readCached(endpoint, cacheDir);
+  const args = ["api", endpoint, "--method", "GET", "-i", ...(cached ? ["-H", `If-None-Match: ${cached.etag}`] : [])];
+  let raw: string;
+  try {
+    raw = gh(args);
+  } catch (error) {
+    // Real `gh api -i` exits with status 1 and stderr `gh: HTTP 304` on 304 Not Modified.
+    const err = error as { stdout?: string; stderr?: string };
+    const stdout = typeof err.stdout === "string" ? err.stdout.trim() : "";
+    const stderr = typeof err.stderr === "string" ? err.stderr : "";
+    const parsed = stdout ? parseIncludedHttp(stdout) : null;
+    if (cached && (parsed?.status === 304 || /\bHTTP\s+304\b/i.test(stderr))) {
+      return { text: cached.body, headers: parsed?.headers ?? new Map() };
+    }
+    throw error;
+  }
+  const parsed = parseIncludedHttp(raw);
+  if (!parsed) return { text: raw };
+  if (parsed.status === 304 && cached) return { text: cached.body, headers: parsed.headers };
+  const etag = parsed.headers.get("etag");
+  const hasNext = /\brel="next"/.test(parsed.headers.get("link") ?? "");
+  if (parsed.status >= 200 && parsed.status < 300 && etag && !hasNext) {
+    writeCached(endpoint, etag, parsed.body, cacheDir);
+  }
+  return { text: parsed.body, headers: parsed.headers };
+}
+
+export function github(repo: string, cacheDir?: string) {
   if (!REPO.test(repo)) throw new Error("仓库要写成 owner/name");
   return async (path: string, body?: any, method = body === undefined ? "GET" : "POST") => {
     const ready = /^pulls\/(\d+)\/(ready|draft)$/.exec(path);
@@ -49,17 +86,31 @@ export function github(repo: string) {
       gh(["pr", "ready", ready[1], "--repo", repo, ...(ready[2] === "draft" ? ["--undo"] : [])]);
       return {};
     }
-    const text = gh(
-      ["api", `repos/${repo}/${path}`, "--method", method, ...(body === undefined ? [] : ["--input", "-"])],
-      body,
-    );
+    const endpoint = `repos/${repo}/${path}`;
+    if (method === "GET" && body === undefined) {
+      const { text } = ghGetCached(endpoint, cacheDir);
+      return text ? JSON.parse(text) : {};
+    }
+    const text = gh(["api", endpoint, "--method", method, ...(body === undefined ? [] : ["--input", "-"])], body);
     return text ? JSON.parse(text) : {};
   };
 }
 
-export function pages(repo: string, path: string): any[] {
+export function pages(repo: string, path: string, cacheDir?: string): any[] {
   if (!REPO.test(repo)) throw new Error("仓库要写成 owner/name");
-  return JSON.parse(gh(["api", `repos/${repo}/${path}`, "--paginate", "--slurp"])).flat();
+  const endpoint = `repos/${repo}/${path}`;
+  const { text, headers } = ghGetCached(endpoint, cacheDir);
+  if (!headers) {
+    // Plain JSON from a non-HTTP shim (or --slurp compatible array).
+    const data = text ? JSON.parse(text) : [];
+    return Array.isArray(data) ? data.flat() : [];
+  }
+  const link = headers.get("link") ?? "";
+  if (/\brel="next"/.test(link)) {
+    return JSON.parse(gh(["api", endpoint, "--paginate", "--slurp"])).flat();
+  }
+  const data = text ? JSON.parse(text) : [];
+  return Array.isArray(data) ? data : [];
 }
 
 const commitSha = /^[a-f0-9]{40}$/;
@@ -70,7 +121,7 @@ function decoded(file: { content: string }) {
 }
 
 export function createIO(repo: string, folder: string, options: DeliveryOptions = {}): DeliveryIO {
-  const api = github(repo);
+  const api = github(repo, options.cacheDir);
   const bare = join(folder, "objects.git");
   const started = Date.now();
   let initialized = false;
@@ -103,17 +154,23 @@ export function createIO(repo: string, folder: string, options: DeliveryOptions 
     checkReview(pr, config, main, true);
   async function checkReview(pr: any, config: Parameters<DeliveryIO["review"]>[1], main: string, verifyOnly: boolean) {
     fetchObjects(main, pr.head.sha);
-    const policy = options.reviewPolicy ? await readSharedPolicy(options.reviewPolicy, github) : undefined;
+    const policy = options.reviewPolicy
+      ? await readSharedPolicy(options.reviewPolicy, (r) => github(r, options.cacheDir))
+      : undefined;
     return reviewDelivery(bare, join(folder, `review-${pr.head.sha}`), main, pr, config, {
       api,
-      statuses: (sha) => pages(repo, `commits/${sha}/statuses?per_page=100`),
+      statuses: (sha) => pages(repo, `commits/${sha}/statuses?per_page=100`, options.cacheDir),
       policy,
       reviewerId: () => (reviewer ??= Number(gh(["api", "user", "--jq", ".id"]))),
       verifyOnly,
       onReview: () => options.report?.("reviewing", pr.head.sha),
     });
   }
-  const kit = options.toolkit && options.toolkit.toLowerCase() !== repo.toLowerCase() ? github(options.toolkit) : null;
+  const kit =
+    options.toolkit && options.toolkit.toLowerCase() !== repo.toLowerCase()
+      ? github(options.toolkit, options.cacheDir)
+      : null;
+  const mergeLock = options.mergeLock ? createMergeLock(repo, options.lockDir) : undefined;
   return {
     api,
     review,
@@ -121,19 +178,55 @@ export function createIO(repo: string, folder: string, options: DeliveryOptions 
     reviewStatus: options.reviewStatus,
     report: options.report,
     now: Date.now,
+    ...(mergeLock && {
+      withMergeLock: <T>(fn: () => Promise<T>) => mergeLock(fn, { deadline: started + LONGEST_WAIT }),
+    }),
     ...(options.autoMerge && {
       async enableAuto(pr: any) {
-        gh([
-          "pr",
-          "merge",
-          String(pr.number),
-          "--repo",
-          repo,
-          "--auto",
-          "--squash",
-          "--match-head-commit",
-          pr.head.sha,
-        ]);
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            gh([
+              "pr",
+              "merge",
+              String(pr.number),
+              "--repo",
+              repo,
+              "--auto",
+              "--squash",
+              "--match-head-commit",
+              pr.head.sha,
+            ]);
+            return;
+          } catch (error) {
+            const stderr = String((error as { stderr?: unknown })?.stderr ?? (error as Error)?.message ?? "");
+            // GitHub GraphQL rejects enablePullRequestAutoMerge with "unstable status" or "clean status" right after
+            // required checks pass or while a just-posted commit status settles: fall back to direct squash merge.
+            if (/in (?:unstable|clean) status/i.test(stderr)) {
+              try {
+                const merged = await api(
+                  `pulls/${pr.number}/merge`,
+                  { sha: pr.head.sha, merge_method: "squash" },
+                  "PUT",
+                );
+                if (merged?.merged) return;
+              } catch (mergeError) {
+                const msg = String(
+                  (mergeError as { stderr?: unknown })?.stderr ?? (mergeError as Error)?.message ?? "",
+                );
+                if (attempt < 2 && /Required status check|not mergeable|unstable|Base branch was modified/i.test(msg)) {
+                  await setTimeout(2_000);
+                  continue;
+                }
+                if (attempt === 2) throw mergeError;
+              }
+              if (attempt < 2) {
+                await setTimeout(2_000);
+                continue;
+              }
+            }
+            throw error;
+          }
+        }
       },
     }),
     ...(kit && {
@@ -202,8 +295,9 @@ export function createIO(repo: string, folder: string, options: DeliveryOptions 
     },
     live: liveRelease,
     async wait() {
-      if (Date.now() - started > LONGEST_WAIT) throw new Error("等待超过半小时，保留远端状态，稍后继续核实");
-      await setTimeout(POLL);
+      const elapsed = Date.now() - started;
+      if (elapsed > LONGEST_WAIT) throw new Error("等待超过半小时，保留远端状态，稍后继续核实");
+      await setTimeout(elapsed < FAST_WINDOW ? POLL_FAST : POLL_STEADY);
     },
   };
 }

@@ -6,7 +6,39 @@ const ROUND = /^第 (\d+) 轮（([^）\n]+)，([a-z]+(?: \+ [a-z]+)*)，审到 (
 const ITEM = /^(\d+)\. /;
 
 function section(body: string) {
-  return /^## Codex 审查(?:\n|$(?![\s\S]))([\s\S]*?)(?=^## |$(?![\s\S]))/m.exec(body);
+  return /^## Codex 审查[ \t]*(?:\n|$(?![\s\S]))([\s\S]*?)(?=^## |$(?![\s\S]))/m.exec(body);
+}
+
+/** Normalize editable 处理： answers (including multi-line replies and minor whitespace changes) while keeping every
+ * finding's title, how, text, suggestions, and round headers strictly bound to the digest. */
+function normalizeForDigest(slice: string) {
+  const lines = slice.split("\n");
+  const out: string[] = [];
+  let inHandling = false;
+  for (const raw of lines) {
+    const line = raw.replace(/[ \t]+$/g, "");
+    if (inHandling) {
+      if (
+        ITEM.test(line) ||
+        line.startsWith("建议（不挡上线）：") ||
+        (line.startsWith("第 ") && line.includes(" 轮（"))
+      ) {
+        inHandling = false;
+        out.push(line);
+      }
+      continue;
+    }
+    if (/^[ \t]+处理：/.test(line)) {
+      out.push("   处理：");
+      inHandling = true;
+      continue;
+    }
+    out.push(line);
+  }
+  return out
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 
 export function ledger(description: string | null | undefined) {
@@ -16,6 +48,7 @@ export function ledger(description: string | null | undefined) {
   const matches = [...record.matchAll(ROUND)];
   const rounds = matches.map(([, number, signature, effort, head], index) => {
     const text = record.slice(matches[index].index, matches[index + 1]?.index).trim();
+    const prefix = record.slice(0, matches[index + 1]?.index);
     return {
       number: Number(number),
       signature,
@@ -24,29 +57,34 @@ export function ledger(description: string | null | undefined) {
       text,
       // Only blocking findings are numbered; a suggestion is a bullet with nothing to handle.
       blocking: text.split("\n").filter((line) => ITEM.test(line)).length,
-      // Bind all earlier rounds too. Removing an old finding must invalidate the latest proof.
-      digest: createHash("sha256")
-        .update(
-          record
-            .slice(0, matches[index + 1]?.index)
-            .replace(/^   处理：[^\n]*$/gm, "   处理：")
-            .trim(),
-        )
+      // Bind all earlier rounds too. Removing or editing an old finding invalidates the latest proof, while
+      // multi-line 处理： replies and trailing spaces do not trigger false tampering rejections.
+      digest: createHash("sha256").update(normalizeForDigest(prefix)).digest("hex"),
+      legacyDigest: createHash("sha256")
+        .update(prefix.replace(/^   处理：[^\n]*$/gm, "   处理：").trim())
         .digest("hex"),
     };
   });
   const waiting = new Map<number, boolean>();
   let current: number | undefined;
+  let readingHandling = false;
   for (const line of record.split("\n")) {
     const item = ITEM.exec(line);
     if (item) {
       current = Number(item[1]);
       waiting.set(current, true);
-    } else if (line.startsWith("第 ") && line.includes(" 轮（")) {
+      readingHandling = false;
+    } else if ((line.startsWith("第 ") && line.includes(" 轮（")) || line.startsWith("建议（不挡上线）：")) {
       current = undefined;
+      readingHandling = false;
     } else if (current !== undefined) {
       const handled = /^ +处理：(.*)$/.exec(line);
-      if (handled) waiting.set(current, !handled[1].trim());
+      if (handled) {
+        readingHandling = true;
+        if (handled[1].trim()) waiting.set(current, false);
+      } else if (readingHandling && line.trim()) {
+        waiting.set(current, false);
+      }
     }
   }
   return {

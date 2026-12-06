@@ -162,7 +162,7 @@ export async function run(repo: string, context: Context, testLocalHealth = fals
         }
       }
     : options.report;
-  const makeIO = () => createIO(repo, folder, { ...options, report });
+  const makeIO = () => createIO(repo, folder, { mergeLock: true, ...options, report });
   const io = makeIO();
   try {
     if (options.notifyCommand || options.direct) {

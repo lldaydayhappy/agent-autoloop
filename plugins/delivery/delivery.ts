@@ -16,6 +16,7 @@ export type DeliveryIO = {
   releaseRequired(base: string, head: string, patterns: string[]): Promise<boolean>;
   live(config: Settings): Promise<Live | null>;
   wait(): Promise<void>;
+  withMergeLock?<T>(fn: () => Promise<T>): Promise<T>;
   now?(): number;
   checkRecovery?: { head: string; after: number };
   reviewStatus?: string;
@@ -221,196 +222,250 @@ export async function deliver(
   }
   if (!io.verifyReview) await accept();
   // Sync inside the run: a thrown sync waits out the hub's growing retry backoff while main keeps moving.
-  rounds: for (let round = 1; !pr.merged_at; round++) {
-    if (pr.mergeable === false || pr.mergeable_state === "dirty")
-      throw new DeliveryRefusal("改动与 main 有合并冲突，请先解决后重新交付。", head);
-    let base = (await io.api("git/ref/heads/main")).object.sha;
-    if (!(await io.contains(base, head))) {
-      try {
-        await io.api(`pulls/${number}/update-branch`, { expected_head_sha: head }, "PUT");
-      } catch (error) {
-        const live = await io.api(`pulls/${number}`);
-        if (!live.merged_at && live.head.sha === head) throw error;
-      }
-      pr = await synced(number, head, base, io);
-      if (pr.merged_at) break;
-      if (!(await io.contains(head, pr.head.sha)))
-        throw new DeliverySuperseded("同步后的分支不包含原来的提交，等待重新交付");
-      head = pr.head.sha;
-      await status(io, head, "delivery", "pending", "已同步 main，正在审查、检查和核实发布");
-      // GitHub syncs with main as it is by then, which may be newer than what was read above: against the older one, those
-      // commits would be reviewed as the branch's own.
-      base = (await io.api("git/ref/heads/main")).object.sha;
-      if (!(await io.contains(base, head))) {
-        if (round < 3) continue;
-        throw new Error("main 已前进，稍后重新同步和检查");
-      }
-    }
-    // The settings of the main this round is against: a newer one may add the health check its release has to pass.
-    config = await settingsAt(base);
-    const reviewed = await io.review(pr, config, base);
-    const exempt = !Array.isArray(reviewed) && "exempt" in reviewed ? reviewed.exempt : null;
-    const findings = Array.isArray(reviewed) ? reviewed : [];
-    const current = await io.api(`pulls/${number}`);
-    if (current.merged_at) {
-      pr = current;
-      break;
-    }
-    if (current.head.sha !== head) throw new DeliverySuperseded("审查期间提交变了，等待重新交付");
-    if (!Array.isArray(reviewed) && "blocked" in reviewed) {
-      await status(io, head, config.review.status, "failure", reviewed.blocked);
-      throw new DeliveryRefusal(reviewed.blocked, head);
-    }
-    if (!Array.isArray(reviewed) && "changed" in reviewed) {
-      pr = current;
-      continue;
-    }
-    if (findings.length) {
-      await status(io, head, "delivery", "failure", FINDINGS);
-      // Last: once this stands nothing reviews the commit again, so a failed write must not keep the findings from going out.
-      await status(io, head, config.review.status, "failure", FINDINGS);
-      return { summary: "审查发现问题，尚未合并", findings, head };
-    }
-    if (labels(current).has("deliver-review")) {
-      if (!exempt) return reviewOnly(current);
-      // Asked for after this round let the change through without a review: the next round reviews it.
-      pr = current;
-      continue;
-    }
-    await io.report?.("checking", head);
-    let after = io.checkRecovery?.head === head ? io.checkRecovery.after : 0;
-    if (current.draft) {
-      // Right after going ready the newest run is still a draft one: only a run started by the change can pass.
-      after = (await newestCheck(head, config, io))?.id ?? 0;
-      if (io.checkRecovery?.head === head) io.checkRecovery.after = after;
-      await io.api(`pulls/${number}/ready`, {}, "POST");
-    }
-    let checkStartedAt = io.now?.() ?? Date.now();
-    let merging = false;
-    let autoRequested = false;
-    const stopAuto = async () => {
-      if (pr.auto_merge || autoRequested) {
-        await disableAuto(number, io);
-        pr.auto_merge = null;
-        autoRequested = false;
-      }
-    };
-    try {
-      for (;;) {
-        const state = await fullCheck(head, config, io, after, checkStartedAt);
-        pr = await io.api(`pulls/${number}`);
-        if (pr.merged_at) break rounds;
-        if (pr.head.sha !== head) {
-          throw new DeliverySuperseded("检查期间提交变了，等待重新交付");
-        }
-        if (pr.base.ref !== "main" || pr.state !== "open") {
-          throw new DeliveryRefusal("改动已关闭或目标分支已变更，只合并到 main。", head);
-        }
-        if (pr.mergeable === false || pr.mergeable_state === "dirty") {
-          throw new DeliveryRefusal("改动与 main 有合并冲突，请先解决后重新交付。", head);
-        }
-        if (!labels(pr).has("deliver")) {
-          await stopAuto();
-          return withdrawn(head);
-        }
-        if (labels(pr).has("deliver-review")) {
-          await stopAuto();
-          if (!exempt && !io.verifyReview) return reviewOnly(pr);
-          continue rounds;
-        }
-        if (state === "stalled") {
-          if (io.checkRecovery?.head === head)
-            throw new DeliveryRefusal(
-              "GitHub 收下了检查却一直没开始跑（多半是 GitHub 出了事故），已重新触发一次仍不动。等 GitHub 恢复后重新交付。",
-              head,
-            );
-          await stopAuto();
-          await io.api(`pulls/${number}/draft`, {}, "POST");
-          io.checkRecovery = { head, after };
-          // Converting to draft can start another run. Only a run created after going ready can authorize merging.
-          after = (await newestCheck(head, config, io))?.id ?? 0;
-          io.checkRecovery.after = after;
-          await io.api(`pulls/${number}/ready`, {}, "POST");
-          checkStartedAt = io.now?.() ?? Date.now();
-          continue;
-        }
-        if (state === "failed") {
-          throw new DeliveryRefusal(`完整检查没有通过。查看 https://github.com/${repo}/pull/${number}/checks`, head);
-        }
-        if (state === "passed" || pr.auto_merge) {
-          if ((await io.api("git/ref/heads/main")).object.sha !== base) {
-            await stopAuto();
-            if (round < 3) continue rounds;
+  // When withMergeLock is present, review and the initial full check run concurrently across PRs of the same repo;
+  // only the final merge (and any re-sync if main moved in the meantime) takes the per-repo lock, which is released
+  // before Ship tracking (waitLive) or while waiting on external approval (auto_merge).
+  let round = 0;
+  let heldLock = false;
+  let prechecked: {
+    head: string;
+    base: string;
+    reviewed: Reviewed;
+    exempt: string | null;
+    after: number;
+    checkStartedAt: number;
+  } | null = null;
+  const runRounds = async (inLock: boolean): Promise<Delivered | "need_lock" | "done"> => {
+    rounds: while (!pr.merged_at) {
+      round++;
+      if (pr.mergeable === false || pr.mergeable_state === "dirty")
+        throw new DeliveryRefusal("改动与 main 有合并冲突，请先解决后重新交付。", head);
+      let base = (await io.api("git/ref/heads/main")).object.sha;
+      let reviewed: Reviewed;
+      let exempt: string | null;
+      let after = io.checkRecovery?.head === head ? io.checkRecovery.after : 0;
+      let checkStartedAt = io.now?.() ?? Date.now();
+      let readyTriggered = false;
+      const canReusePrecheck = inLock && prechecked && prechecked.head === head && prechecked.base === base;
+      if (canReusePrecheck) {
+        ({ reviewed, exempt, after, checkStartedAt } = prechecked!);
+        prechecked = null;
+        readyTriggered = true;
+      } else {
+        prechecked = null;
+        if (!(await io.contains(base, head))) {
+          try {
+            await io.api(`pulls/${number}/update-branch`, { expected_head_sha: head }, "PUT");
+          } catch (error) {
+            const live = await io.api(`pulls/${number}`);
+            if (!live.merged_at && live.head.sha === head) throw error;
+          }
+          pr = await synced(number, head, base, io);
+          if (pr.merged_at) return "done";
+          if (!(await io.contains(head, pr.head.sha)))
+            throw new DeliverySuperseded("同步后的分支不包含原来的提交，等待重新交付");
+          head = pr.head.sha;
+          await status(io, head, "delivery", "pending", "已同步 main，正在审查、检查和核实发布");
+          // GitHub syncs with main as it is by then, which may be newer than what was read above: against the older one, those
+          // commits would be reviewed as the branch's own.
+          base = (await io.api("git/ref/heads/main")).object.sha;
+          if (!(await io.contains(base, head))) {
+            if (round < 3) continue;
             throw new Error("main 已前进，稍后重新同步和检查");
           }
-          const behind = await io.verifyTools?.(head);
-          if (behind) throw new DeliveryRefusal(behind, head);
-          const verified = await io.verifyReview?.(pr, config, base);
-          if (verified) {
-            if (!Array.isArray(verified) && "blocked" in verified) {
-              await stopAuto();
-              await status(io, head, config.review.status, "failure", verified.blocked);
-              throw new DeliveryRefusal(verified.blocked, head);
-            }
-            const recheckedExempt = !Array.isArray(verified) && "exempt" in verified ? verified.exempt : null;
-            if ((!Array.isArray(verified) && "changed" in verified) || recheckedExempt !== exempt) {
-              await stopAuto();
-              continue rounds;
-            }
-          }
-          if (state === "passed" && !pr.auto_merge) {
-            const checked = pr;
-            pr = await io.api(`pulls/${number}`);
-            if (pr.merged_at) break rounds;
-            if (pr.head.sha !== head) throw new DeliverySuperseded("要合并的提交变了，等待重新交付");
-            if (pr.base.ref !== "main" || pr.state !== "open")
-              throw new DeliveryRefusal("改动已关闭或目标分支已变更，只合并到 main。", head);
-            if (!labels(pr).has("deliver")) {
-              await stopAuto();
-              return withdrawn(head);
-            }
-            if (pr.body !== checked.body || labels(pr).has("deliver-review") || pr.auto_merge) {
-              await stopAuto();
-              continue rounds;
-            }
-            const passed = exempt
-              ? `${exempt} 写的改动按策略免审`
-              : !Array.isArray(reviewed) && "docsOnly" in reviewed
-                ? "只改内部文档，按策略免审"
-                : "此提交审查通过";
-            await status(io, head, config.review.status, "success", `${passed}，完整检查通过`);
-            if (!merging) await io.report?.("merging", head);
-            merging = true;
-            const auto = io.enableAuto && !config.admin_merge.includes(pr.user.login) ? io.enableAuto : undefined;
-            try {
-              if (auto) {
-                autoRequested = true;
-                await auto(pr);
-              } else await io.merge(pr, config);
-            } catch (error) {
-              // The request can be accepted before its response is lost. Read back before any retry.
-              pr = await io.api(`pulls/${number}`);
-              if (!pr.merged_at && !(auto && pr.auto_merge)) throw error;
-            }
-            pr = await io.api(`pulls/${number}`);
-            if (pr.merged_at) break rounds;
-            if (!auto || !pr.auto_merge) throw new Error("尚未确认合并，稍后继续核实");
-          }
         }
-        try {
-          await io.wait();
-        } catch (error) {
-          // A finished run waits too when its required job was skipped or isn't there; only one still going ends on its own.
-          const going = state === "waiting" ? await newestCheck(head, config, io) : undefined;
-          if (going && going.id > after && going.status !== "completed") throw new ChecksStillRunning(head, error);
-          throw error;
+        // The settings of the main this round is against: a newer one may add the health check its release has to pass.
+        config = await settingsAt(base);
+        const ensureReady = async (target: any) => {
+          if (!target.draft || readyTriggered) return;
+          // Right after going ready the newest run is still a draft one: only a run started by the change can pass.
+          after = (await newestCheck(head, config, io))?.id ?? 0;
+          if (io.checkRecovery?.head === head) io.checkRecovery.after = after;
+          await io.api(`pulls/${number}/ready`, {}, "POST");
+          checkStartedAt = io.now?.() ?? Date.now();
+          readyTriggered = true;
+        };
+        // Start full check in parallel with review unless the repo's check workflow restarts on PR body edits.
+        if (pr.draft && !config.check.ready_after_review && !labels(pr).has("deliver-review")) {
+          await ensureReady(pr);
         }
+        reviewed = await io.review(pr, config, base);
+        exempt = !Array.isArray(reviewed) && "exempt" in reviewed ? reviewed.exempt : null;
+        const findings = Array.isArray(reviewed) ? reviewed : [];
+        const current = await io.api(`pulls/${number}`);
+        if (current.merged_at) {
+          pr = current;
+          return "done";
+        }
+        if (current.head.sha !== head) throw new DeliverySuperseded("审查期间提交变了，等待重新交付");
+        if (!Array.isArray(reviewed) && "blocked" in reviewed) {
+          await status(io, head, config.review.status, "failure", reviewed.blocked);
+          throw new DeliveryRefusal(reviewed.blocked, head);
+        }
+        if (!Array.isArray(reviewed) && "changed" in reviewed) {
+          pr = current;
+          continue;
+        }
+        if (findings.length) {
+          await status(io, head, "delivery", "failure", FINDINGS);
+          // Last: once this stands nothing reviews the commit again, so a failed write must not keep the findings from going out.
+          await status(io, head, config.review.status, "failure", FINDINGS);
+          return { summary: "审查发现问题，尚未合并", findings, head };
+        }
+        if (labels(current).has("deliver-review")) {
+          if (!exempt) return reviewOnly(current);
+          // Asked for after this round let the change through without a review: the next round reviews it.
+          pr = current;
+          continue;
+        }
+        await io.report?.("checking", head);
+        await ensureReady(current);
       }
-    } catch (error) {
-      await stopAuto();
-      throw error;
+      let merging = false;
+      let autoRequested = false;
+      const stopAuto = async () => {
+        if (pr.auto_merge || autoRequested) {
+          await disableAuto(number, io);
+          pr.auto_merge = null;
+          autoRequested = false;
+        }
+      };
+      try {
+        for (;;) {
+          const state = await fullCheck(head, config, io, after, checkStartedAt);
+          pr = await io.api(`pulls/${number}`);
+          if (pr.merged_at) return "done";
+          if (pr.head.sha !== head) {
+            throw new DeliverySuperseded("检查期间提交变了，等待重新交付");
+          }
+          if (pr.base.ref !== "main" || pr.state !== "open") {
+            throw new DeliveryRefusal("改动已关闭或目标分支已变更，只合并到 main。", head);
+          }
+          if (pr.mergeable === false || pr.mergeable_state === "dirty") {
+            throw new DeliveryRefusal("改动与 main 有合并冲突，请先解决后重新交付。", head);
+          }
+          if (!labels(pr).has("deliver")) {
+            await stopAuto();
+            return withdrawn(head);
+          }
+          if (labels(pr).has("deliver-review")) {
+            await stopAuto();
+            if (!exempt && !io.verifyReview) return reviewOnly(pr);
+            continue rounds;
+          }
+          if (state === "stalled") {
+            if (io.checkRecovery?.head === head)
+              throw new DeliveryRefusal(
+                "GitHub 收下了检查却一直没开始跑（多半是 GitHub 出了事故），已重新触发一次仍不动。等 GitHub 恢复后重新交付。",
+                head,
+              );
+            await stopAuto();
+            await io.api(`pulls/${number}/draft`, {}, "POST");
+            io.checkRecovery = { head, after };
+            // Converting to draft can start another run. Only a run created after going ready can authorize merging.
+            after = (await newestCheck(head, config, io))?.id ?? 0;
+            io.checkRecovery.after = after;
+            await io.api(`pulls/${number}/ready`, {}, "POST");
+            checkStartedAt = io.now?.() ?? Date.now();
+            continue;
+          }
+          if (state === "failed") {
+            throw new DeliveryRefusal(`完整检查没有通过。查看 https://github.com/${repo}/pull/${number}/checks`, head);
+          }
+          if (state === "passed" || pr.auto_merge) {
+            // Once this PR's own check is green, take the per-repo merge lock so only the final sync/merge serializes.
+            if (!inLock && io.withMergeLock && !pr.auto_merge && !heldLock) {
+              prechecked = { head, base, reviewed, exempt, after, checkStartedAt };
+              return "need_lock";
+            }
+            if ((await io.api("git/ref/heads/main")).object.sha !== base) {
+              await stopAuto();
+              if (round < 3) continue rounds;
+              throw new Error("main 已前进，稍后重新同步和检查");
+            }
+            const behind = await io.verifyTools?.(head);
+            if (behind) throw new DeliveryRefusal(behind, head);
+            const verified = await io.verifyReview?.(pr, config, base);
+            if (verified) {
+              if (!Array.isArray(verified) && "blocked" in verified) {
+                await stopAuto();
+                await status(io, head, config.review.status, "failure", verified.blocked);
+                throw new DeliveryRefusal(verified.blocked, head);
+              }
+              const recheckedExempt = !Array.isArray(verified) && "exempt" in verified ? verified.exempt : null;
+              if ((!Array.isArray(verified) && "changed" in verified) || recheckedExempt !== exempt) {
+                await stopAuto();
+                continue rounds;
+              }
+            }
+            if (state === "passed" && !pr.auto_merge) {
+              const checked = pr;
+              pr = await io.api(`pulls/${number}`);
+              if (pr.merged_at) return "done";
+              if (pr.head.sha !== head) throw new DeliverySuperseded("要合并的提交变了，等待重新交付");
+              if (pr.base.ref !== "main" || pr.state !== "open")
+                throw new DeliveryRefusal("改动已关闭或目标分支已变更，只合并到 main。", head);
+              if (!labels(pr).has("deliver")) {
+                await stopAuto();
+                return withdrawn(head);
+              }
+              if (pr.body !== checked.body || labels(pr).has("deliver-review") || pr.auto_merge) {
+                await stopAuto();
+                continue rounds;
+              }
+              const passed = exempt
+                ? `${exempt} 写的改动按策略免审`
+                : !Array.isArray(reviewed) && "docsOnly" in reviewed
+                  ? "只改内部文档，按策略免审"
+                  : "此提交审查通过";
+              await status(io, head, config.review.status, "success", `${passed}，完整检查通过`);
+              if (!merging) await io.report?.("merging", head);
+              merging = true;
+              const auto = io.enableAuto && !config.admin_merge.includes(pr.user.login) ? io.enableAuto : undefined;
+              try {
+                if (auto) {
+                  autoRequested = true;
+                  await auto(pr);
+                } else await io.merge(pr, config);
+              } catch (error) {
+                // The request can be accepted before its response is lost. Read back before any retry.
+                pr = await io.api(`pulls/${number}`);
+                if (!pr.merged_at && !(auto && pr.auto_merge)) throw error;
+              }
+              pr = await io.api(`pulls/${number}`);
+              if (pr.merged_at) return "done";
+              if (!auto || !pr.auto_merge) throw new Error("尚未确认合并，稍后继续核实");
+              // Auto-merge is armed and waiting (e.g. external CODEOWNERS approval): release the merge lock so other PRs go on.
+              if (inLock) return "done";
+            }
+          }
+          try {
+            await io.wait();
+          } catch (error) {
+            // A finished run waits too when its required job was skipped or isn't there; only one still going ends on its own.
+            const going = state === "waiting" ? await newestCheck(head, config, io) : undefined;
+            if (going && going.id > after && going.status !== "completed") throw new ChecksStillRunning(head, error);
+            throw error;
+          }
+        }
+      } catch (error) {
+        await stopAuto();
+        throw error;
+      }
+    }
+    return "done";
+  };
+  let stage = await runRounds(false);
+  if (stage === "need_lock" && io.withMergeLock) {
+    heldLock = true;
+    // Do not count the unlocked pre-check round against the 3-round sync budget inside the lock.
+    round = Math.max(0, round - 1);
+    stage = await io.withMergeLock(() => runRounds(true));
+    if (stage === "done" && !pr.merged_at && pr.auto_merge) {
+      stage = await runRounds(false);
     }
   }
+  if (stage !== "done" && stage !== "need_lock") return stage;
   const merge = pr.merge_commit_sha;
   const shipped = await waitLive(merge, config, io, pr.head.sha);
   const summary = !shipped
