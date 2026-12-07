@@ -76,6 +76,21 @@ test("a review must explicitly report a valid findings list, each with high/medi
       { ...finding, level: "low" },
     ],
   );
+  assert.deepEqual(
+    parseReview(
+      JSON.stringify({
+        findings: [
+          { ...finding, level: "挡上线" },
+          { ...finding, level: "建议" },
+        ],
+      }),
+    ),
+    [
+      { ...finding, level: "high" },
+      { ...finding, level: "low" },
+    ],
+    "the deprecated levels from before 1.12.0 still read as high and low",
+  );
   for (const text of [
     "",
     "Reviewer failed",
@@ -83,7 +98,6 @@ test("a review must explicitly report a valid findings list, each with high/medi
     '{"findings":null}',
     '{"findings":[{}]}',
     '{"findings":[{"title":"错误","text":"这里会丢数据"}]}',
-    JSON.stringify({ findings: [{ ...finding, level: "挡上线" }] }),
     JSON.stringify({ findings: [{ ...finding, level: "严重" }] }),
     JSON.stringify({ findings: [{ ...finding, how: " " }] }),
   ])

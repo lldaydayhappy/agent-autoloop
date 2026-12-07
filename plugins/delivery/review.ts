@@ -24,7 +24,9 @@ export type Finding = { level: "high" | "medium" | "low"; title: string; how: st
 /** What a review found, or the agent whose change the project's settings let through without one. */
 export type Reviewed = Finding[] | { exempt: string } | { blocked: string } | { changed: true } | { docsOnly: true };
 
-const LEVELS: Record<string, Finding["level"]> = { 高: "high", 中: "medium", 低: "low" };
+// 挡上线 and 建议 are the levels review.command was documented to print before 1.12.0. They are deprecated, read as
+// high and low so existing reviewer commands keep working, and go away in the next major version.
+const LEVELS: Record<string, Finding["level"]> = { 高: "high", 中: "medium", 低: "low", 挡上线: "high", 建议: "low" };
 export const isActionable = (finding: Finding) => finding.level === "high" || finding.level === "medium";
 
 export function parseReview(text: string): Finding[] {
