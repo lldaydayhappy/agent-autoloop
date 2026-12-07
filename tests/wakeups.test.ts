@@ -1,7 +1,8 @@
 // A coalesced answer or a source event named timer.due must not look like a dispensable model check.
 // Missing usage, failed attempts and repeated polls of one run must not inflate the estimated savings, and a
 // figure nobody reported must be said as unreported instead of printed as a measured zero. A lone recheck is
-// one round, so it must not be announced as repeated ones.
+// one round, so it must not be announced as repeated ones. A run whose history reports no events is an origin
+// nobody can name, not one of the other triggers.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { wakeupReport, wakeupText, type HistoryRun } from "../cli/wakeups.ts";
@@ -101,6 +102,35 @@ test("a real timer and an answer in the same round remain mixed; earlier rounds 
   } finally {
     world.view.close();
   }
+});
+
+test("a run whose history reports no events is unknown, not one of the other triggers", async () => {
+  // An empty list satisfies "none of them is a timer or an answer" for the wrong reason, so a run with no
+  // events recorded is an origin nobody can name. A missing key and an empty list must read the same way.
+  const records: HistoryRun[] = [
+    { id: 2, rule: "weekly", events: [], attempts: 0, claimedAt: "t", finishedAt: "t", usage: null },
+    { id: 1, rule: "weekly", attempts: 0, claimedAt: "t", finishedAt: "t", usage: null },
+  ];
+  const report = await wakeupReport(
+    {
+      state: async () => {
+        throw Error("unexpected state read");
+      },
+      ruleRuns: async () => ({ runs: records, nextBefore: null }),
+      why: async () => {
+        throw Error("unexpected timeline read");
+      },
+    },
+    "weekly",
+    10,
+  );
+  assert.deepEqual(
+    report.groups.map((group) => [group.cause, group.rounds]),
+    [["unknown", 2]],
+  );
+  const text = wakeupText(report);
+  assert.match(text, /来源未明/);
+  assert.doesNotMatch(text, /其他触发/);
 });
 
 test("paging attributes failures once per run and distinguishes reported zero from missing usage", async () => {

@@ -579,6 +579,13 @@ function classifyHistory(bare: string, main: string, previousHead: string, head:
   return "rewound" as const;
 }
 
+// The file a recorded finding's title opens with ("**[中] `path:12` ..."). A quoted path may hold spaces; an
+// unquoted one ends at the first space, so the prose after it is never read as part of the path.
+export function findingPath(title: string) {
+  const found = /^\*\*\[[^\]]*\]\s+(?:[`「“"']([^`「」“”"':：]+?)|([^\s`「」“”"':：]+))[：:]\d/.exec(title);
+  return found?.[1] ?? found?.[2];
+}
+
 export async function reviewDelivery(
   bare: string,
   snapshot: string,
@@ -645,7 +652,7 @@ export async function reviewDelivery(
       // A finding on one of the project's internal documents is answered by taking the text out, so for a round
       // whose claimed fixes all name such a document any push counts; a finding on anything else still needs code.
       const onProse = latestRound.claimedFixed.every((n) => {
-        const path = /^\*\*\[[^\]]*\] [`「“"']?([^\s:：`]+)[:：]/.exec(latestRound.titles.get(n) ?? "")?.[1];
+        const path = findingPath(latestRound.titles.get(n) ?? "");
         return !!path && matches(path, config.internal);
       });
       const pushedFix = !!sinceDiff && (sinceDiff.needsReview || (onProse && sinceDiff.paths.length > 0));

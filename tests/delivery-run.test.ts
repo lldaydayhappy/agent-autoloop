@@ -39,9 +39,16 @@ const { FAKE_GH_CALLS, FAKE_GH_ROUTES, FAKE_GH_STATUSES, FAKE_GH_BODIES } = proc
 const args = process.argv.slice(2);
 appendFileSync(FAKE_GH_CALLS, args.join(" ") + "\\n");
 if (process.env.FAKE_GH_SPANS) {
-  appendFileSync(process.env.FAKE_GH_SPANS, "b");
-  process.on("exit", () => appendFileSync(process.env.FAKE_GH_SPANS, "e"));
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+  const spans = process.env.FAKE_GH_SPANS;
+  appendFileSync(spans, "b");
+  process.on("exit", () => appendFileSync(spans, "e"));
+  // Hold each question until the rest of its batch has started (FAKE_GH_BATCHES: the running totals at which a batch
+  // is whole), giving up after a few seconds. A slow machine starting processes late then can't split a batch, and
+  // questions asked one at a time still never overlap.
+  const started = () => readFileSync(spans, "utf8").split("b").length - 1;
+  const batch = Number(process.env.FAKE_GH_BATCHES.split(",").find((total) => Number(total) >= started()));
+  const deadline = Date.now() + 3000;
+  while (started() < batch && Date.now() < deadline) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
 }
 const answer = JSON.parse(readFileSync(FAKE_GH_ROUTES, "utf8"))[args[1]];
 const written = /\\/statuses\\/(\\w+)$/.exec(args[1]);
@@ -294,6 +301,7 @@ test("the poll asks its questions together, not one after another", async () => 
     "repos/example/app/pulls/2": { state: "open", head: { sha: "bbb" } },
   });
   process.env.FAKE_GH_SPANS = spans;
+  process.env.FAKE_GH_BATCHES = "2,6";
   try {
     const events = await poll("example/app");
     assert.deepEqual(
@@ -302,11 +310,15 @@ test("the poll asks its questions together, not one after another", async () => 
     );
   } finally {
     delete process.env.FAKE_GH_SPANS;
+    delete process.env.FAKE_GH_BATCHES;
   }
-  // Both label lists overlap, then both items' events and pull requests: never a question alone in flight throughout.
+  // Both label lists overlap, then both items' events and pull requests are in flight at once.
   const trace = readFileSync(spans, "utf8");
   assert.match(trace, /^bb/);
-  assert.match(trace, /bbbb/);
+  let open = 0;
+  let most = 0;
+  for (const mark of trace) most = Math.max(most, (open += mark === "b" ? 1 : -1));
+  assert.ok(most >= 4, trace);
 });
 
 const reviewer = join(root, "reviewer.mjs");

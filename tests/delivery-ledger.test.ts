@@ -6,7 +6,8 @@
 // newer main triggers a third round while a genuine rewind escapes re-review, a reviewer renamed by policy reviews the
 // whole branch again, a final heading without a newline swallows the first review round, or a pushed fix that only
 // takes text out of an internal document is refused as never pushed when the finding was on that document, or lets a
-// finding on code through as fixed.
+// finding on code through as fixed, or rejects a prose finding whose internal-document path contains spaces, or
+// reads the prose after a document's name as part of its path.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -14,7 +15,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { settings } from "../plugins/delivery/project.ts";
-import { readSharedPolicy, reviewDelivery, selectReview, codexCommand } from "../plugins/delivery/review.ts";
+import {
+  findingPath,
+  readSharedPolicy,
+  reviewDelivery,
+  selectReview,
+  codexCommand,
+} from "../plugins/delivery/review.ts";
 import { reviewCovers, reviewSignature } from "../plugins/delivery/review-policy.ts";
 import { ledger, renderRound } from "../plugins/delivery/review-ledger.ts";
 import { cleanupReviewSession, readReviewSession } from "../plugins/delivery/review-sessions.ts";
@@ -252,7 +259,7 @@ const dir=process.env.AGENT_REVIEW_DIR||process.cwd();
 fs.appendFileSync(process.argv[3],JSON.stringify({diff,prompt,resume,dir})+'\\n');
 if(!resume) console.error('session id: ${sid}');
 const findings=[];
-if(/^\\+.*bad auth/m.test(diff))findings.push({level:'高',title:'越权',how:'直接访问接口',text:'绕过鉴权'});
+if(/^\\+.*bad auth/m.test(diff))findings.push({level:'高',title:'\`docs/notes.md\` 要求的校验在 \`auth/login.ts:1\` 缺失，越权',how:'直接访问接口',text:'绕过鉴权'});
 if(/^\\+.*still bad/m.test(diff)){
   findings.push({level:'中',title:'原第 1 条未修全',how:'缺回退校验',text:'仍有缺口'});
   findings.push({level:'低',title:'不应出现的低风险',how:'极少发生',text:'噪音'});
@@ -268,7 +275,7 @@ console.log(JSON.stringify({findings}));
         .map((line) => JSON.parse(line));
     const config = settings({
       repo: "example/app",
-      internal: ["docs/*.md"],
+      internal: ["docs/**"],
       review: {
         points: "AGENTS.md",
         xhigh: ["auth/*"],
@@ -312,7 +319,8 @@ console.log(JSON.stringify({findings}));
     assert.ok(!Array.isArray(await run(true)) && "blocked" in ((await run(true)) as object));
     assert.equal(rounds().length, 1);
 
-    // A push that only takes text out of an internal document does not answer a finding on code.
+    // A push that only takes text out of an internal document does not answer a finding on code, even when its
+    // title names that document before the code it is about.
     const beforeDocsPush = pr.head.sha;
     pr.head.sha = commit("docs/notes.md", "kept\n");
     const docsOnly = await run();
@@ -377,7 +385,7 @@ console.log(JSON.stringify({findings}));
   }
 });
 
-test("a finding on an internal document is answered by a push that only takes the text out", async () => {
+test("a finding on an internal document with spaces is answered by a push that only takes the text out", async () => {
   const root = mkdtempSync(join(tmpdir(), "agent-autoloop-prose-"));
   try {
     const repo = join(root, "repo");
@@ -402,7 +410,7 @@ test("a finding on an internal document is answered by a push that only takes th
     writeFileSync(
       reviewer,
       `import fs from 'node:fs';const diff=fs.readFileSync(process.argv[2],'utf8');
-console.log(JSON.stringify({findings:/^\\+.*how the change went/m.test(diff)?[{level:'中',title:'\`docs/notes.md:2\` 记了改动经过',how:'只改内部文档',text:'合并请求说明里已有'}]:[]}));`,
+console.log(JSON.stringify({findings:/^\\+.*how the change went/m.test(diff)?[{level:'中',title:'\`docs/review notes.md:2\` 记了改动经过',how:'只改内部文档',text:'合并请求说明里已有'}]:[]}));`,
     );
     const config = settings({
       repo: "example/app",
@@ -411,7 +419,7 @@ console.log(JSON.stringify({findings:/^\\+.*how the change went/m.test(diff)?[{l
     });
     const pr = {
       number: 9,
-      head: { sha: commit("docs/notes.md", "kept\nhow the change went\n") },
+      head: { sha: commit("docs/review notes.md", "kept\nhow the change went\n") },
       labels: [],
       body: "",
     };
@@ -435,12 +443,26 @@ console.log(JSON.stringify({findings:/^\\+.*how the change went/m.test(diff)?[{l
     const unpushed = await run();
     assert.ok(!Array.isArray(unpushed) && "blocked" in unpushed);
     assert.match(unpushed.blocked, /第 1 条.*还没有新的提交/);
-    pr.head.sha = commit("docs/notes.md", "kept\n");
+    pr.head.sha = commit("docs/review notes.md", "kept\n");
     assert.deepEqual(await run(), []);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
+test("a finding's path is the one its title opens with: quoted paths may hold spaces, unquoted ones end at a space", () => {
+  const cases: [string, string | undefined][] = [
+    ["**[中] `docs/review notes.md:2` 记了改动经过", "docs/review notes.md"],
+    ["**[中] 「docs/review notes.md：2」 记了改动经过", "docs/review notes.md"],
+    ["**[中] docs/notes.md:3–5 和合并请求说明重复", "docs/notes.md"],
+    ["**[高] engine/plugins/delivery/review.ts:635、646 仅删文档也能跳过复核", "engine/plugins/delivery/review.ts"],
+    // The document is named first but the line is in code: no path is read, so the finding counts as one on code.
+    ["**[高] `docs/notes.md` 要求的校验在 `auth/login.ts:1` 缺失", undefined],
+    ["**[高] docs/notes.md 要求的校验在 auth/login.ts:1 缺失", undefined],
+    ["**[中] 记了改动经过", undefined],
+  ];
+  for (const [title, path] of cases) assert.equal(findingPath(title), path, title);
+});
+
 test("a round after a clean one reviews the new commits in full; a new reviewer reviews the whole branch, known findings included", async () => {
   const root = mkdtempSync(join(tmpdir(), "agent-autoloop-ledger-"));
   try {
