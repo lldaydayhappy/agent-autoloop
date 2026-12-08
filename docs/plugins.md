@@ -37,7 +37,7 @@ node --disable-warning=ExperimentalWarning --test --test-name-pattern='agent-aut
 
 `turn` 一定有的是 `prompt`、`session`、`resume`、`cwd`、`access`、`contextFile`、`folder`，另外五个只有规则里给这个 Agent 写了才有：`model`、`effort`、`tier`、`command`、`program`。`resume` 是这一轮要接回的原会话，新开一轮时是 `null`。`contextFile` 是资料文件，受限 CLI 需要允许读取 `folder`。`program` 是内置插件换成的启动程序，第三方插件用不上，收下也可以不理。`tier` 是服务档位，用的是那个 CLI 自己的叫法，现在只有内置的 Codex 插件用它（传成 `-c service_tier="…"`，`priority` 就是 Codex 应用里的 Fast），别的插件收下不理。那五个都按「可能没有」来读，内置插件就是这么写的：`...(turn.model ? ["--model", turn.model] : [])`、`turn.command ?? []`。`read` 要能处理未写完的输出；CLI 真正完成后才返回 `text`。`read` 抛错或什么也不返回时，还在跑的接着跑，结束后这一轮算没跑成，留在原会话重派。
 
-CLI 因为用量到了上限（订阅额度、限流窗口）没跑成时，和 `error` 一起返回 `limitedUntil`：它能再干活的时间，带时区的 ISO 文字。接单程序把它随 `failed` 交给中台，中台到这个时间前不再派活给这个 Agent，排着的事件到点接着派，也不为它开新会话重试；时间写错的不交。内置的 Claude Code 插件读 `api_error` 为 `usage_limit_reached` 的结果，时间取它之前 `rate_limit_event` 里的 `resetsAt`，没有就按一小时后。
+CLI 因为用量到了上限（订阅额度、限流窗口）没跑成时，和 `error` 一起返回 `limitedUntil`：它能再干活的时间，带时区的 ISO 文字。接单程序把它随 `failed` 交给中台，中台到这个时间前不再派活给这个 Agent，排着的事件到点接着派，也不为它开新会话重试；时间写错的不交。内置的 Claude Code 插件读 `api_error` 为 `usage_limit_reached` 的结果，时间取它之前 `rate_limit_event` 里的 `resetsAt`，没有就按一小时后。内置的 Codex 插件读“You’ve hit your usage limit … try again at …”里的时间：Codex 按本机时区写，当天的只写钟点，没写时间按一小时后。
 
 支持 `resume` 的插件，从 Agent 收下提示词起都要返回 `started: true`，包括运行中和出错之后。否则干到一半断了，也会被当成会话接不上，开新会话把业务重做一遍。返回了 `session` 就要按 `turn.resume` 接回原会话：没跑成的重派和写错回执的重写都靠它；接不回去的 CLI 不要返回 `session`。
 
@@ -126,7 +126,7 @@ Claude 委托 Codex 的完整规则、Skill 和参数调用脚本见[浏览器�
 
 Codex 的三个档位已用插件命令实跑；ZCode 已用真实 CLI 跑通 `edit` 模式、提问和回答后的会话续接，`plan`、`yolo` 按它的 `--mode` 说明整理；DeepSeek Harness 和 Claude Code 分别依据 [DSH 文档](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/cli/reference/README.md)和[官方权限说明](https://code.claude.com/docs/en/permission-modes)整理，没有调用模型实跑。Codex 的命令网络限制与托管搜索、MCP 不是同一个边界，详见[官方沙箱说明](https://learn.chatgpt.com/docs/agent-approvals-security)。用户的 CLI 配置可能改变上述能力；`read` 也不代表读不到本机密钥。
 
-ACP 的 `access` 只管 Agent 主动来问的操作。规范允许 Agent 不询问就执行，这种操作 `access` 拦不住，要用 Agent 自己的模式限制，比如 `command` 里写 `env INITIAL_AGENT_MODE=read-only …`。ACP 的 `model`、`effort`、`tier` 不生效，也要在 Agent 自己那边设置。
+ACP 的 `access` 只管 Agent 主动来问的操作。规范允许 Agent 不询问就执行，这种操作 `access` 拦不住，要用 Agent 自己的模式限制，比如 `command` 里写 `env INITIAL_AGENT_MODE=read-only …`。ACP Agent 在新开或接回的会话里列出可选模型（`models`）或模型、思考深度选项（`configOptions` 里 `category` 为 `model`、`thought_level` 的）时，桥接按 `model`、`effort` 选好再发提示词；写了它没列出的，这一轮报错并列出可选的，不拿别的模型跑。什么都不列出的 Agent 里这两项照旧不生效，`tier` 也不生效，要在 Agent 自己那边设置。
 
 场景模板据此选权限：早报用 `edit` 写本地文件，issue 用 `edit` 改代码并让固定脚本联网取正文，告警用 `read` 看代码和事件附带的调用栈。反馈处理、飞书摘要和邮件分诊用 `edit`，网站排查用 `read`；固定巡检、飞书读取和邮箱读取脚本负责联网，摘要与分诊 Agent 只读完整快照。`command` 和固定脚本以本机账号运行，不受 `access` 约束。
 

@@ -23,6 +23,7 @@
 // lookup out instead of skipping the folder. A program a terminal finds only because ~/.zshrc or ~/.bashrc puts its
 // folder on PATH is missing for a worker launchd or systemd started.
 // Claude at its usage limit doesn't say when it resets, so the hub keeps handing it rounds that fail within seconds.
+// Codex at its usage limit says when it resets only in words, so the hub retries it for days and then gives the work up.
 import assert from "node:assert/strict";
 import { mkdirSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -364,6 +365,47 @@ test("Codex: only a finished turn's last message is its answer", () => {
   });
   assert.equal(codex.read("", 1, "cannot resume: active writer").error, "cannot resume: active writer");
   assert.equal(codex.link!("t"), "codex://threads/t");
+});
+
+test("Codex: at its usage limit it says when that resets", () => {
+  // Cut down from a real codex-cli 0.172.0 run on 2026-12-06. It writes the time in the machine's own zone, and only the
+  // time when that is today.
+  const lines = (...events: object[]) => events.map((e) => JSON.stringify(e)).join("\n");
+  const refused = (when: string) => {
+    const message = `You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again ${when}`;
+    const thread = { type: "thread.started", thread_id: "t" };
+    return lines(
+      thread,
+      { type: "turn.started" },
+      { type: "error", message },
+      { type: "turn.failed", error: { message } },
+    );
+  };
+  const reading = codex.read(refused("at Dec 10th, 2026 1:26 AM."), 1, "");
+  assert.match(reading.error!, /usage limit/);
+  assert.equal(reading.limitedUntil, new Date(2026, 11, 10, 1, 26).toISOString());
+  const tonight = new Date();
+  tonight.setHours(23, 59, 0, 0);
+  assert.equal(codex.read(refused("at 11:59 PM."), 1, "").limitedUntil, tonight.toISOString());
+  const unsaid = Date.parse(codex.read(refused("later."), 1, "").limitedUntil!) - Date.now();
+  assert.ok(unsaid > 59 * 60_000 && unsaid <= 60 * 60_000, "no time given: an hour");
+  const other = codex.read(lines({ type: "turn.failed", error: { message: "额度用完了" } }), 1, "");
+  assert.equal(other.limitedUntil, undefined, "any other error is retried as before");
+  // Only Codex's own failure says so: the agent's words in a turn that then failed can't hold the agent back.
+  const said = codex.read(
+    lines(
+      { type: "thread.started", thread_id: "t" },
+      { type: "turn.started" },
+      {
+        type: "item.completed",
+        item: { type: "agent_message", text: "You’ve hit your usage limit. Try again at Dec 14th, 2026 1:26 AM." },
+      },
+      { type: "turn.failed", error: { message: "stream disconnected" } },
+    ),
+    1,
+    "",
+  );
+  assert.equal(said.limitedUntil, undefined, "what the agent wrote is not Codex saying it");
 });
 
 test("Codex: a turn that got going says so, however it ended; one that never did doesn't", () => {

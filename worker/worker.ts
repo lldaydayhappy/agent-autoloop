@@ -10,7 +10,6 @@ import {
   mkdirSync,
   openSync,
   promises as fs,
-  readdirSync,
   readFileSync,
   readSync,
   renameSync,
@@ -38,6 +37,7 @@ const GRACE = 30_000;
 const STOP_GRACE = 10_000;
 const REPAIRS = 2;
 const KEEP_DAYS = 14;
+const RESTORE_BATCH = 32;
 /** A worker can run for months, so clearing can't wait for it to start again. */
 const TIDY_EVERY = 60 * 60_000;
 const WAIT = 50;
@@ -195,6 +195,7 @@ export function createWorker({
   let blind = false;
   let tidied = -Infinity;
   let restored = false;
+  let recovery: Promise<void> | undefined;
   let cleaning: Promise<void> | undefined;
   const active = new Map<string, Entry>();
   const supervisors = new Map<string, ChildProcess>();
@@ -212,8 +213,8 @@ export function createWorker({
   mkdirSync(RUNS, { recursive: true, mode: 0o700 });
 
   // Whoever holds the worker may ask before its first round, and sees the runs in hand then too.
-  const entries = () => {
-    if (!restored) restore();
+  const entries = async () => {
+    if (!restored) await ensureRestored();
     return Array.from(active.values(), (entry) => ({ ...entry }));
   };
   const folders = async () =>
@@ -229,9 +230,9 @@ export function createWorker({
     active.set(entry.dir, { ...entry });
   }
 
-  function recoverEntry(dir: string) {
+  async function recoverEntry(dir: string) {
     try {
-      const entry = JSON.parse(readFileSync(entryFile(dir), "utf8")) as Entry;
+      const entry = JSON.parse(await fs.readFile(entryFile(dir), "utf8")) as Entry;
       if (!entry || !Number.isSafeInteger(entry.run)) throw new Error("invalid run entry");
       active.set(dir, { ...entry, dir });
       unreadable.delete(dir);
@@ -245,13 +246,21 @@ export function createWorker({
   }
 
   /** Reads the folders once, when the worker starts or after the folder went wrong, not every round. */
-  function restore() {
+  async function restore() {
+    const dirs = await folders();
     active.clear();
     unreadable.clear();
-    for (const entry of readdirSync(RUNS, { withFileTypes: true })) {
-      if (entry.isDirectory()) recoverEntry(path.join(RUNS, entry.name));
+    // Bound disk concurrency so recovery leaves the hub free to serve requests.
+    for (let offset = 0; offset < dirs.length; offset += RESTORE_BATCH) {
+      await Promise.all(dirs.slice(offset, offset + RESTORE_BATCH).map(recoverEntry));
     }
     restored = true;
+  }
+
+  function ensureRestored() {
+    return (recovery ??= restore().finally(() => {
+      recovery = undefined;
+    }));
   }
 
   /** Starts a turn of the agent: a process that outlives this one, leaving its output and exit code in files. */
@@ -619,7 +628,7 @@ export function createWorker({
 
   /** Trouble with one run, a folder it can't write to say, is for the next round and holds up no other. */
   async function eachEntry(step: (entry: Entry) => Promise<unknown>) {
-    for (const entry of entries()) {
+    for (const entry of await entries()) {
       try {
         await step(entry);
       } catch (error) {
@@ -637,13 +646,13 @@ export function createWorker({
         restored = false;
         throw error;
       }
-      for (const dir of unreadable) recoverEntry(dir);
-    } else restore();
+      for (const dir of [...unreadable]) await recoverEntry(dir);
+    } else await ensureRestored();
     const moment = now();
     if (moment - tidied >= TIDY_EVERY) void tidy(moment);
     await eachEntry(check);
     await eachEntry(settle);
-    const held = entries();
+    const held = await entries();
     let reachable = true;
     try {
       const answer = await hub.work({

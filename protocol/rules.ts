@@ -43,7 +43,7 @@ const isFolder: Check = (value) =>
 const FOLDER = "要是绝对目录（如 ~/code、/srv/app、C:\\code 或 \\\\服务器\\共享目录）";
 
 function isKeyOf(table: object): Check {
-  return (value) => typeof value === "string" && value in table;
+  return (value) => typeof value === "string" && Object.hasOwn(table, value);
 }
 
 function isZone(zone: unknown) {

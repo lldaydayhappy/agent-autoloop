@@ -3,6 +3,7 @@
 // figure nobody reported must be said as unreported instead of printed as a measured zero. A lone recheck is
 // one round, so it must not be announced as repeated ones. A run whose history reports no events is an origin
 // nobody can name, not one of the other triggers.
+// A page of events that comes back full may be missing the trigger, so it cannot be read as the whole history.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { wakeupReport, wakeupText, type HistoryRun } from "../cli/wakeups.ts";
@@ -231,6 +232,68 @@ test("an external timer.due stays external even when the same fact window contai
     );
     assert.equal(result.groups[0].cause, "other");
     assert.deepEqual(result.groups[0].uncachedInput, { sum: 0, reported: 0 });
+  } finally {
+    world.view.close();
+  }
+});
+
+test("a full page of events may hide the trigger, so it is not reported as one of the other triggers", async () => {
+  // A run's events come back at most 20 at a time, so a page that arrives full cannot prove the trigger is
+  // absent from it. Reading it as the whole history would name an origin the page cannot show. A page that
+  // ends short is complete, and there a run with no timer and no answer really is one of the other triggers.
+  const world = new World();
+  try {
+    world.call("ingest", "app", { id: "export", type: "one", subject: "export" });
+    const job = world.call("claimNext", "w1", "claim");
+    world.finish(job.run, {
+      outcome: "done",
+      later: [{ key: "export", at: new Date(world.now + 60000).toISOString(), about: "检查导出" }],
+    });
+    world.advance(60000);
+    const next = world.call("claimNext", "w1", "next");
+    const page = (count: number) => Array.from({ length: count }, () => ({ type: "one" }));
+    const record = (events: { type: string }[]) => ({
+      id: next.run,
+      rule: "one",
+      events,
+      attempts: 0,
+      claimedAt: "t",
+      finishedAt: "t",
+      usage: null,
+    });
+    const owner = (events: { type: string }[], why: () => Promise<any>) => ({
+      state: async () => {
+        throw Error("unexpected state read");
+      },
+      ruleRuns: async () => ({ runs: [record(events)], nextBefore: null }),
+      why,
+    });
+
+    const full = await wakeupReport(
+      owner(page(20), async () => world.log),
+      "one",
+      10,
+    );
+    assert.deepEqual(
+      full.groups.map((group) => [group.cause, group.rounds]),
+      [["recheck", 1]],
+    );
+    assert.match(wakeupText(full), /到期复查/);
+    assert.doesNotMatch(wakeupText(full), /其他触发|来源未明/);
+
+    const short = await wakeupReport(
+      owner(page(19), async () => {
+        throw Error("unexpected timeline read");
+      }),
+      "one",
+      10,
+    );
+    assert.deepEqual(
+      short.groups.map((group) => [group.cause, group.rounds]),
+      [["other", 1]],
+    );
+    assert.match(wakeupText(short), /其他触发/);
+    assert.doesNotMatch(wakeupText(short), /来源未明/);
   } finally {
     world.view.close();
   }

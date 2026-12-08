@@ -44,6 +44,23 @@ export function inTheApp() {
   return [...found.sort((a, b) => b.at - a.at).map((codex) => codex.file), ...mac];
 }
 
+/**
+ * When Codex at its usage limit can go on. It says so only in words, in this machine's zone: "try again at Dec 10th,
+ * 2026 1:26 AM", just "1:26 AM" when that is today, or "later" when it doesn't know.
+ */
+function limitedUntil(error: string | undefined) {
+  if (!error || !/hit your usage limit/i.test(error)) return {};
+  const at = /try again at (.+?)\.?$/.exec(error)?.[1] ?? "";
+  const clock = /^(\d{1,2}):(\d{2}) ([AP]M)$/.exec(at);
+  let when = Date.parse(at.replace(/(\d)(st|nd|rd|th),/, "$1,"));
+  if (clock) {
+    const today = new Date();
+    today.setHours((Number(clock[1]) % 12) + (clock[3] === "PM" ? 12 : 0), Number(clock[2]), 0, 0);
+    when = today.getTime();
+  }
+  return { limitedUntil: new Date(Number.isNaN(when) ? Date.now() + 60 * 60_000 : when).toISOString() };
+}
+
 export default {
   command: (turn) => {
     // The elevated Windows sandbox runs as CodexSandboxUsers. Share only the supplied data, never the run token or key.
@@ -117,7 +134,7 @@ export default {
     if (!completed) delete reading.text;
     if (code !== null && !completed && !reading.error) reading.error = tail(stderr) || "Codex 没有完成并留下实际结果";
     if (completed && !reading.text?.trim()) reading.error = "Codex 没有完成并留下实际结果";
-    return reading;
+    return code !== null && !completed ? { ...reading, ...limitedUntil(reading.error) } : reading;
   },
   link: (session) => `codex://threads/${session}`,
   check(program) {

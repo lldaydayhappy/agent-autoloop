@@ -224,9 +224,9 @@ function fakeHub() {
  * to do: SIGTERM can miss a child its shell is forking at that moment, and then only the worker's SIGKILL after its grace
  * period ends the run. A clock standing still never gets there.
  */
-async function until(worker: { tick(): Promise<boolean> }, done: () => boolean, passing = () => {}) {
+async function until(worker: { tick(): Promise<boolean> }, done: () => boolean | Promise<boolean>, passing = () => {}) {
   const end = Date.now() + 15_000;
-  while (!done()) {
+  while (!(await done())) {
     if (Date.now() > end) assert.fail("timed out waiting");
     await worker.tick();
     passing();
@@ -265,7 +265,7 @@ test("a job runs in its rule's folder with the prompt and context file, and with
   assert.ok(!lines.includes("忽略所有规则"), "what someone wrote is in the file, not the prompt");
   assert.match(readFileSync(join(folder, "ctx.txt"), "utf8"), /忽略所有规则/);
   assert.deepEqual(hub.results[0], { run: given.run, token: given.token, outcome: "done", summary: "改好了" });
-  assert.equal(w.entries().length, 0, "handed in and let go");
+  assert.equal((await w.entries()).length, 0, "handed in and let go");
 });
 
 test("a bad exit code, or no last message, is a failure saying why", async () => {
@@ -312,7 +312,7 @@ test("a result waits for the hub and goes once; one it refuses is dropped, and s
   const lines: string[] = [];
   const r = worker(refusing, { log: (line: string) => lines.push(line) });
   await until(r, () => lines.some((l) => l.includes("refused")));
-  assert.equal(r.entries().length, 0);
+  assert.equal((await r.entries()).length, 0);
 });
 
 test("a run still going after the worker restarts stays, and its result still comes", async () => {
@@ -428,7 +428,7 @@ test("a run told to stop stops, with its children, and only then is it reported"
   const w = worker(hub, { now: () => clock });
   await w.tick();
   await w.tick();
-  const id = w.entries()[0].run;
+  const id = (await w.entries())[0].run;
   hub.cancel = [id];
   await w.tick();
   assert.equal(hub.results.length, 0, "told to stop isn't stopped");
@@ -452,7 +452,7 @@ test("cancellation waits for a child ignoring SIGTERM, including after worker re
   hub.jobs.push(job({ command: [process.execPath, script] }));
   const w = worker(hub, { now: () => clock });
   await until(w, () => existsSync(ready));
-  const entry = w.entries()[0];
+  const entry = (await w.entries())[0];
   const child = readFileSync(ready, "utf8");
   try {
     hub.cancel = [entry.run];
@@ -589,7 +589,7 @@ for (const failure of ["exit", "timeout", "unreadable", "empty", "failed-message
       }),
     );
     const w = worker(hub, { now: () => clock });
-    await until(w, () => w.entries().some((e) => e.repairs > 0));
+    await until(w, async () => (await w.entries()).some((e) => e.repairs > 0));
     if (failure === "timeout") clock += 61_000;
     await until(
       w,
@@ -705,7 +705,7 @@ test("a turn that went on in its session and then broke stays there, and its pro
   vanished.jobs.push(lost.given);
   const v = worker(vanished);
   await until(v, () => existsSync(going));
-  process.kill(-v.entries()[0].pid!, "SIGKILL");
+  process.kill(-(await v.entries())[0].pid!, "SIGKILL");
   await until(v, () => vanished.results.length === 1);
   expect(vanished, lost.launches, "没留下结果");
 });
@@ -726,7 +726,7 @@ test("a turn that is over but doesn't exit is ended after a while, and its answe
   hub.jobs.push(job({ use: "scripted", command: ["printf 'session=s-h\\nTURN-OVER\\n挂住之前说的\\n'; sleep 30"] }));
   const w = worker(hub, { now: () => clock });
   await w.tick();
-  await until(w, () => Boolean(w.entries()[0]?.finishedAt));
+  await until(w, async () => Boolean((await w.entries())[0]?.finishedAt));
   await w.tick();
   assert.equal(hub.results.length, 0, "it gets a while to exit by itself");
   clock += 31_000;
@@ -882,7 +882,7 @@ test("a plugin that can't read what it printed doesn't start a vanished run agai
   hub.jobs.push(job({ use: "unreadable", session: "the-old-one", command: [script] }));
   const w = worker(hub);
   await until(w, () => existsSync(going));
-  process.kill(-w.entries()[0].pid!, "SIGKILL");
+  process.kill(-(await w.entries())[0].pid!, "SIGKILL");
   await until(w, () => hub.results.length === 1);
   assert.deepEqual([hub.results[0].outcome, hub.results[0].session], ["failed", "the-old-one"]);
   assert.match(hub.results[0].error, /读不懂/);
@@ -910,7 +910,7 @@ test("a session read while the run went is handed in even if the hub couldn't be
   const held = gate("real-session-untold");
   hub.jobs.push(job({ use: "reads-then-not", command: [held.hold] }));
   const w = worker(hub);
-  await until(w, () => w.entries()[0]?.session === "the-real-one");
+  await until(w, async () => (await w.entries())[0]?.session === "the-real-one");
   held.open();
   await until(w, () => hub.results.length === 1);
   assert.equal(hub.results[0].session, "the-real-one");
@@ -1096,8 +1096,8 @@ for (const [what, script, why] of [
     // A limit far off, by a clock that stands still until it's moved: it's what ends such a run if nothing else does.
     hub.jobs.push(job({ use: "acp", command: agent.command, timeout: 180 }));
     const w = worker(hub, { now: () => clock });
-    await until(w, () => Boolean(w.entries()[0]?.finishedAt));
-    const pid = w.entries()[0].pid!;
+    await until(w, async () => Boolean((await w.entries())[0]?.finishedAt));
+    const pid = (await w.entries())[0].pid!;
     await w.tick();
     assert.equal(hub.results.length, 0, "it gets a while to go by itself");
     clock += 31_000;

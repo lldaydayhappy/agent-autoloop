@@ -16,6 +16,9 @@
 // agent itself said on stderr is lost from the reason. A turn a real agent ends with no text at all, which OpenCode 1.1.2
 // does when the model it called refuses, is reported as a turn that didn't finish: it contradicts the stop reason it
 // quotes and names no cause. An agent with no command line doesn't say what's missing.
+// The model and thinking level the rule names are left unsaid to an agent that offers a choice of them, new session or
+// resumed, so the turn runs on the agent's default; or a name the agent doesn't offer runs the turn on another model
+// without a word, or says so only before a list of choices too long for a card, which shows the end of a reason.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync, rmSync, mkdirSync, symlinkSync } from "node:fs";
@@ -546,4 +549,79 @@ test("over ACP, an agent with no command line says what's missing", async () => 
     folder: "",
   } as const;
   await assert.rejects(bridge(turn), /ACP 要在 command 写启动命令/);
+});
+
+test("ACP picks the rule's model and thinking level where the agent offers them, and stops at one it doesn't", async () => {
+  const chosen = join(home, "chosen");
+  // Offered the way Antigravity's agy acp offers them: whole model ids, and model and thinking level as config options.
+  const offering = `
+const offered = {
+  models: { currentModelId: 'm-high', availableModels: [{ modelId: 'm-high' }, { modelId: 'm-xhigh' }] },
+  configOptions: [
+    { id: 'model', category: 'model', type: 'select', currentValue: 'm', options: [{ value: 'm' }, { value: 'n' }] },
+    { id: 'thought_level', category: 'thought_level', type: 'select', currentValue: 'high',
+      options: [{ group: 'all', name: 'All', options: [{ value: 'high' }, { value: 'xhigh' }] }] },
+  ],
+};
+const note = (what) => appendFileSync(${JSON.stringify(chosen)}, JSON.stringify(what) + '\\n');
+on['session/new'] = (m) => send({ id: m.id, result: { sessionId: 'agent-session', ...offered } });
+on['session/load'] = (m) => send({ id: m.id, result: offered });
+on['session/set_model'] = (m) => { note(['model', m.params.modelId]); send({ id: m.id, result: {} }); };
+on['session/set_config_option'] = (m) => { note([m.params.configId, m.params.value]); send({ id: m.id, result: {} }); };
+on['session/prompt'] = (m) => { note('prompt'); say('做完了'); send({ id: m.id, result: { stopReason: 'end_turn' } }); };
+`;
+  const agent = acpAgent(home, "offering", offering);
+  const go = async (resume: string | null, choice: { model?: string; effort?: string }) => {
+    rmSync(chosen, { force: true });
+    const turn = { command: [process.execPath, agent], cwd: home, prompt: "做", access: "read", resume, ...choice };
+    const result = await new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
+      const child = spawn(
+        process.execPath,
+        [
+          "--disable-warning=ExperimentalWarning",
+          join(import.meta.dirname, "../plugins/acp/bridge.ts"),
+          JSON.stringify(turn),
+        ],
+        { stdio: ["ignore", "pipe", "pipe"] },
+      );
+      let out = "";
+      let err = "";
+      child.stdout.on("data", (b) => (out += b));
+      child.stderr.on("data", (b) => (err += b));
+      child.on("close", (code) => resolve({ code, out, err }));
+    });
+    let notes: unknown[] = [];
+    try {
+      notes = readFileSync(chosen, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+    } catch {}
+    return { ...result, notes };
+  };
+  for (const resume of [null, "agent-session"]) {
+    const whole = await go(resume, { model: "m-xhigh" });
+    assert.equal(whole.code, 0, whole.err);
+    assert.deepEqual(whole.notes, [["model", "m-xhigh"], "prompt"], "a whole model id goes before the prompt");
+    const parts = await go(resume, { model: "n", effort: "xhigh" });
+    assert.equal(parts.code, 0, parts.err);
+    assert.deepEqual(
+      parts.notes,
+      [["model", "n"], ["thought_level", "xhigh"], "prompt"],
+      "the model first, then its level",
+    );
+  }
+  const unknown = await go(null, { model: "m-max" });
+  assert.notEqual(unknown.code, 0);
+  assert.deepEqual(unknown.notes, [], "the prompt never goes to another model");
+  const reading = acp.read(unknown.out, unknown.code, unknown.err);
+  assert.equal(reading.started, undefined, "nothing was done, so a new session may do it");
+  assert.match(reading.error!, /m-max/);
+  assert.match(reading.error!, /m-xhigh/, "and says what there is to choose from");
+  assert.match(reading.error!, /「m-max」[^、]*$/, "the name that's wrong last, where a card still shows it");
+  const level = await go(null, { effort: "max" });
+  assert.notEqual(level.code, 0);
+  assert.match(acp.read(level.out, level.code, level.err).error!, /xhigh/);
+  const silent = await launch("offering-nothing", "", null, "做");
+  assert.equal(silent.code, 0, "an agent that offers no choice runs as before, whatever the rule names");
 });

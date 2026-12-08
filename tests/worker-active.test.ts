@@ -43,7 +43,7 @@ test("polls with one recovered result and 4,488 historical directories", async (
   });
   try {
     assert.deepEqual(
-      worker.entries().map((entry) => entry.run),
+      (await worker.entries()).map((entry) => entry.run),
       [4489],
       "whoever holds the worker sees the run in hand before its first round",
     );
@@ -118,9 +118,9 @@ test("recovery retries a known run whose receipt file was temporarily unreadable
   fs.mkdirSync(dir, { recursive: true });
   const file = join(dir, "entry.json");
   fs.writeFileSync(file, JSON.stringify({ run: 4491, token: "receipt", dir, result: { outcome: "done" } }));
-  const read = fs.readFileSync;
+  const read = fs.promises.readFile;
   let blocked = true;
-  t.mock.method(fs, "readFileSync", (...args: Parameters<typeof read>) => {
+  t.mock.method(fs.promises, "readFile", async (...args: Parameters<typeof read>) => {
     if (args[0] === file && blocked) throw Object.assign(new Error("file busy"), { code: "EBUSY" });
     return read(...args);
   });
@@ -151,4 +151,50 @@ test("recovery retries a known run whose receipt file was temporarily unreadable
   await worker.tick();
   assert.deepEqual(receipts, [4491]);
   await worker.tidy();
+});
+
+test("a pending recovery read yields to other work before polling for a job", async (t) => {
+  const dir = join(runs, "4492-1");
+  fs.mkdirSync(dir, { recursive: true });
+  const file = join(dir, "entry.json");
+  fs.writeFileSync(file, JSON.stringify({ run: 4492, token: "receipt", dir, result: { outcome: "done" } }));
+  const blocked = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const read = fs.promises.readFile;
+  t.mock.method(fs.promises, "readFile", async (...args: Parameters<typeof read>) => {
+    if (args[0] === file) {
+      blocked.resolve();
+      await release.promise;
+    }
+    return read(...args);
+  });
+  const calls: string[] = [];
+  const worker = createWorker({
+    name: "test",
+    hub: {
+      async work() {
+        calls.push("poll");
+        return { job: null, cancel: [] };
+      },
+      async started() {
+        return { ok: true };
+      },
+      async result(run) {
+        calls.push(`receipt ${run}`);
+        return { rejected: [] };
+      },
+    },
+  });
+  const first = worker.tick();
+  try {
+    const phase = await Promise.race([blocked.promise.then(() => "recovering"), first.then(() => "polled")]);
+    assert.equal(phase, "recovering");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(calls, []);
+  } finally {
+    release.resolve();
+    await first;
+    await worker.tidy();
+  }
+  assert.deepEqual(calls, ["receipt 4492", "poll"]);
 });
