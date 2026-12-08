@@ -5,7 +5,7 @@
 // A paused rule doesn't say how many events it has let go by since when, which ones, or that there are more than it lists,
 // or prints one of them wider than the terminal. An agent out of quota doesn't say when it starts taking work again.
 // The replay command it prints, copied as it is, runs something else: a rule name with $ or a backquote expands, one
-// starting with # turns the rest of the line into a comment.
+// starting with # turns the rest of the line into a comment. One with a fallback doesn't say who has its work meanwhile.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { execFileSync } from "node:child_process";
@@ -198,6 +198,11 @@ test("an agent out of quota says when it takes work again", () => {
   const limited = { until: "2026-11-07T05:50:00.000Z", reason: "You've hit your 5-hour limit", since: now };
   const agents = [{ name: "Claude", worker: "m4", online: true, seenAt: now, limited }];
   assert.match(render({ ...state, agents }, { color: false }), /Claude {2}m4 {2}用量到上限，13:50 自动恢复/);
+  const lined = [
+    { ...agents[0], id: "claude", fallback: "agy" },
+    { id: "agy", name: "agy", worker: "m4", online: true, seenAt: now, limited: null },
+  ];
+  assert.match(render({ ...state, agents: lined }, { color: false }), /13:50 自动恢复，活先交给 agy/);
 });
 
 test("on Windows the replay command quotes the way PowerShell reads single quotes", () => {

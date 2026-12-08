@@ -182,7 +182,9 @@ export function parseRules(json: string, now: number, timezone: string): Rules {
       ["program", isText, "要是一个程序的路径", true],
       ["timeout", isCount, "要是正整数（分钟）", true],
       ["maxActive", isCount, "要是正整数", true],
+      ["fallback", isKeyOf(rules.agents), "不是已登记的 Agent", true],
     ]);
+    if (isObject(agent) && agent.fallback === id) issues.push(`Agent ${id} 的 fallback 要写另一个 Agent，不能是它自己`);
     if (isObject(agent)) agent.access ??= "edit";
   }
   const names = new Set<string>();

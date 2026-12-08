@@ -247,12 +247,13 @@ export function stateOf(now: number, before: number | undefined, rules: Rules, {
       const shown = { id: name, name, source, agent: to, cron, every: describeCron(cron), next, where };
       return { ...shown, ...(model && { model }), ...(effort && { effort }) };
     }),
-    agents: Object.entries(rules.agents).map(([id, { name, use, worker, program }]) => {
+    agents: Object.entries(rules.agents).map(([id, { name, use, worker, program, fallback }]) => {
       const totals = tally(counts.filter((row) => row.agent === id));
       // Like a pause, one past its end is lifted at the next tick and already holds nothing.
       const limit = all<Row>("SELECT until, reason, since FROM limits WHERE agent = ?", [id])[0];
       const limited = limit && Date.parse(limit.until) > now ? limit : null;
-      return { id, name, use, worker, ...(program && { program }), ...presence(`worker:${worker}`), totals, limited };
+      const shown = { id, name, use, worker, ...(program && { program }), ...(fallback && { fallback }) };
+      return { ...shown, ...presence(`worker:${worker}`), totals, limited };
     }),
     channels: Object.entries(rules.channels).map(([id, { name }]) => {
       // Coming back says the channel's program runs, not that a card got through: the last one it was given says that.

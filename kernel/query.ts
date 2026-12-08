@@ -14,6 +14,16 @@ export function pauseOf(view: View, rule: Rule, now: number): Row | null {
   return row && (row.until === null || Date.parse(row.until) > now) ? row : null;
 }
 
+/** The agents that may take a rule's work, in order: the one it names, then each one's fallback, each agent once. */
+export function lineupOf(rules: Rules, first: string): string[] {
+  const line: string[] = [];
+  for (let agent: string | undefined = first; agent && Object.hasOwn(rules.agents, agent) && !line.includes(agent);) {
+    line.push(agent);
+    agent = rules.agents[agent].fallback;
+  }
+  return line;
+}
+
 /** The usage limit an agent has hit and that hasn't reset yet: until then none of its rounds is handed out. */
 export function limitOf(view: View, agent: string, now: number): Row | null {
   const row = view.get("limits", agent);
@@ -148,7 +158,7 @@ export function cardView(card: Row, env: Environment, ref: string | null = null,
 export function jobOf(view: View, run: Row, env: Environment): Job {
   const rules = configuration(view, run.rules_version);
   const { name, cwd, skill, prompt, title, emits, tags } = ruleOf(rules, run.rule)!;
-  const { maxActive: _maxActive, ...agent } = rules.agents[run.agent];
+  const { maxActive: _maxActive, fallback: _fallback, ...agent } = rules.agents[run.agent];
   const events = eventsOf(view, run.id);
   const eventIds = events.map((event) => event.id);
   const thread = { rule: run.rule, lane: run.lane };
