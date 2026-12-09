@@ -21,6 +21,8 @@ export type DeliveryIO = {
   checkRecovery?: { head: string; after: number };
   /** When this handoff of the commit began, and the run attempt it asked GitHub to repeat: kept across its retries. */
   checkRerun?: { head: string; began: number; run?: number; attempt?: number };
+  /** When the hub was asked for this delivery, if it says: the handoff began then, however long its round waited or retried. */
+  askedAt?: number;
   cleanupReview?(number: number): void;
   reviewStatus?: string;
   report?: DeliveryReport;
@@ -230,7 +232,7 @@ export async function deliver(
   // before Ship tracking (waitLive) or while waiting on external approval (auto_merge).
   let round = 0;
   let heldLock = false;
-  if (io.checkRerun?.head !== head) io.checkRerun = { head, began: io.now?.() ?? Date.now() };
+  if (io.checkRerun?.head !== head) io.checkRerun = { head, began: io.askedAt ?? io.now?.() ?? Date.now() };
   let prechecked: {
     head: string;
     base: string;

@@ -16,6 +16,7 @@ type RetryState = {
   execution: number;
   checkAfter?: number;
   checkRerun?: DeliveryIO["checkRerun"];
+  askedAt?: number;
 };
 
 export const hasLabel = (issue: { labels: Label[] }, name: string) => issue.labels.some((label) => label.name === name);
@@ -29,17 +30,31 @@ export function unattendedFailure(labels: Label[], last: Status | undefined, now
   );
 }
 
-export function retryState(timers: Timer[]): RetryState | undefined {
+function retryState(timers: Timer[]): RetryState | undefined {
   const saved = timers.find((timer) => timer.key === retryKey)?.about;
   return saved ? JSON.parse(saved) : undefined;
 }
 
-type Kept = Pick<DeliveryIO, "checkRecovery" | "checkRerun">;
+type Kept = Pick<DeliveryIO, "checkRecovery" | "checkRerun" | "askedAt">;
+/**
+ * Takes up a handoff where its last round left it: when it was asked for, the check it restarted, and when it began. Returns
+ * the commit it was on. A round a timer wakes holds only the timer's event, so the ask's time comes from the round before.
+ */
+export function resumeHandoff(timers: Timer[], io: Kept) {
+  const previous = retryState(timers);
+  const head = previous?.head ?? "";
+  if (previous?.askedAt !== undefined) io.askedAt = previous.askedAt;
+  if (previous?.checkAfter !== undefined) io.checkRecovery = { head, after: previous.checkAfter };
+  if (previous?.checkRerun) io.checkRerun = previous.checkRerun;
+  return head;
+}
+
 function carried(timers: Timer[], head: string, kept: Kept = {}) {
   const previous = retryState(timers);
   const count: RetryState = previous?.head === head ? previous : { head, github: 0, execution: 0 };
   if (kept.checkRecovery?.head === head) count.checkAfter = kept.checkRecovery.after;
   if (kept.checkRerun?.head === head) count.checkRerun = kept.checkRerun;
+  if (kept.askedAt !== undefined) count.askedAt = kept.askedAt;
   return count;
 }
 

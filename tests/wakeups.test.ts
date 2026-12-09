@@ -4,6 +4,7 @@
 // one round, so it must not be announced as repeated ones. A run whose history reports no events is an origin
 // nobody can name, not one of the other triggers.
 // A page of events that comes back full may be missing the trigger, so it cannot be read as the whole history.
+// The rounds offered for a later check are a few examples of a group, not the whole group.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { wakeupReport, wakeupText, type HistoryRun } from "../cli/wakeups.ts";
@@ -297,4 +298,38 @@ test("a full page of events may hide the trigger, so it is not reported as one o
   } finally {
     world.view.close();
   }
+});
+
+test("a group offers a few rounds to check, not every one of them", async () => {
+  // The run numbers on that line are the reader's way into why. A group of many rounds still names a few of
+  // them; printing the whole group turns one line of the report into the entire history.
+  const run = (id: number) => ({
+    id,
+    rule: "weekly",
+    events: [{ type: "export" }],
+    attempts: 0,
+    claimedAt: "t",
+    finishedAt: "t",
+    usage: { input: 10 },
+  });
+  const report = await wakeupReport(
+    {
+      ruleRuns: async () => ({ runs: [run(4), run(3), run(2), run(1)], nextBefore: null }),
+      state: async () => {
+        throw Error("unexpected state read");
+      },
+      why: async () => {
+        throw Error("unexpected timeline read");
+      },
+    },
+    "weekly",
+    10,
+  );
+  const [group] = report.groups;
+  assert.equal(group.cause, "other");
+  assert.equal(group.rounds, 4);
+  assert.deepEqual(group.examples, [4, 3, 2]);
+  const text = wakeupText(report);
+  assert.match(text, /核对轮次：#4、#3、#2/);
+  assert.doesNotMatch(text, /#1/);
 });

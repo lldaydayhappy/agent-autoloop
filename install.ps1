@@ -2,6 +2,7 @@
 $ErrorActionPreference = 'Stop'
 $installArgs = @($args)
 $published = 'https://github.com/KKKKhazix/agent-autoloop.git'
+$publishedPath = 'KKKKhazix/agent-autoloop'
 $repository = if ($env:AGENT_AUTOLOOP_REPO) { $env:AGENT_AUTOLOOP_REPO } else { $published }
 $installRoot = if ($env:AGENT_AUTOLOOP_HOME) { [IO.Path]::GetFullPath($env:AGENT_AUTOLOOP_HOME) } else { Join-Path $env:USERPROFILE '.agent-autoloop' }
 $app = Join-Path $installRoot 'app'
@@ -20,8 +21,10 @@ function Invoke-RepoGit {
 $from = $repository
 if (Test-Path (Join-Path $app '.git')) { $from = Invoke-RepoGit -C $app config --get remote.origin.url }
 $release = $null
-if ($from -eq $published) {
-    $tags = Invoke-RepoGit ls-remote --refs --tags $published 'v*'
+$normalizedFrom = $from.Trim().TrimEnd('/') -creplace '\.git$', ''
+$publishedRemotes = @("https://github.com/$publishedPath", "git@github.com:$publishedPath", "ssh://git@github.com/$publishedPath")
+if ($publishedRemotes -ccontains $normalizedFrom) {
+    $tags = Invoke-RepoGit ls-remote --refs --tags $from 'v*'
     $versions = @($tags | ForEach-Object { if ($_ -match 'refs/tags/(v\d+\.\d+\.\d+)$') { $Matches[1] } } | Sort-Object { [version]$_.Substring(1) })
     if ($versions.Count) { $release = $versions[-1] }
 }

@@ -17,8 +17,8 @@ import {
 import { deliveryReceipt, question, receiptBlock, subjectNumber } from "./input.ts";
 import {
   hasLabel,
+  resumeHandoff,
   retryHandoff,
-  retryState,
   runHook,
   tellQuestion,
   tellReturn,
@@ -29,10 +29,15 @@ import {
 const STILL_RUNNING = "完整检查还在跑，一分钟后接着等";
 
 type Options = DeliveryOptions & { progressCommand?: string; notifyCommand?: string; direct?: boolean };
-type Context = Parameters<typeof subjectNumber>[1] & {
+type Context = { events: { subject: string; receivedAt?: string }[] } & {
   answers?: unknown[];
   timers?: Parameters<typeof retryHandoff>[0];
 };
+/** When the newest of the round's events reached the hub: a round the hub retries after a refusal still began then. */
+function askedAt(context: Context) {
+  const times = context.events.map((event) => Date.parse(event.receivedAt ?? "")).filter(Number.isFinite);
+  return times.length ? Math.max(...times) : undefined;
+}
 type HandoffResult = { text: string; exit?: 1 | 2; retry?: NonNullable<ReturnType<typeof retryHandoff>> };
 
 async function handoff(
@@ -44,10 +49,7 @@ async function handoff(
   testLocalHealth: boolean,
 ): Promise<HandoffResult> {
   const timers = context.timers ?? [];
-  const previous = retryState(timers);
-  let head = previous?.head ?? "";
-  if (previous?.checkAfter !== undefined) io.checkRecovery = { head, after: previous.checkAfter };
-  if (previous?.checkRerun) io.checkRerun = previous.checkRerun;
+  let head = resumeHandoff(timers, io);
   let pr: any;
   const notify = options.notifyCommand;
   const sendBack = async (reason: string, detail: string): Promise<HandoffResult> => {
@@ -157,7 +159,8 @@ export async function run(repo: string, context: Context, testLocalHealth = fals
         }
       }
     : options.report;
-  const makeIO = () => createIO(repo, folder, { mergeLock: true, ...options, report });
+  const makeIO = () =>
+    Object.assign(createIO(repo, folder, { mergeLock: true, ...options, report }), { askedAt: askedAt(context) });
   const io = makeIO();
   try {
     if (options.notifyCommand || options.direct) {
@@ -186,13 +189,15 @@ export async function run(repo: string, context: Context, testLocalHealth = fals
       }
       return `有一件事需要你处理\n${receiptBlock({ ask: [question(issue)] })}`;
     }
+    const timers = context.timers ?? [];
+    resumeHandoff(timers, io);
     try {
       const result = await deliver(repo, number, io, testLocalHealth);
       return deliveryReceipt(number, result, hasLabel(issue, "deliver-attended"));
     } catch (error) {
       if (error instanceof DeliverySuperseded) return error.message;
       if (error instanceof ChecksStillRunning)
-        return `${STILL_RUNNING}\n${receiptBlock({ later: [waitHandoff([], error.head)] })}`;
+        return `${STILL_RUNNING}\n${receiptBlock({ later: [waitHandoff(timers, error.head, Date.now(), io)] })}`;
       const pr = await io.api(`pulls/${number}`);
       if (pr.auto_merge) await disableAuto(number, io);
       await status(io, pr.head.sha, "delivery", "failure", (error as Error).message);

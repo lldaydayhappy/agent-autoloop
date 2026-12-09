@@ -8,7 +8,10 @@
 // syncing main before a restart saves that restart under the old head, so the next round restarts the same check again;
 // answering a finding without a new commit lets the commit with findings through; a suggestion returns the change; a full check
 // that is still running when the round's half hour is up uses up one of the five tries, so a slow check is returned;
-// the poll asks GitHub one question at a time, so a change handed over waits behind twenty seconds of questions.
+// the poll asks GitHub one question at a time, so a change handed over waits behind twenty seconds of questions; without a
+// notify command, a check that fails while the handoff waits, or before the hub retries a refused round, is taken for one that
+// failed before the delivery was asked for and run again, or so is one failing before a handoff GitHub turned away at first
+// comes back.
 // Nothing here reaches GitHub: `gh` is a stand-in first on PATH, and the Git remote is a local folder.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -495,6 +498,125 @@ test("a full check still running past the round's half hour comes back in a minu
     }
     assert.notEqual(lastStatus("delivery")?.state, "failure");
   }
+});
+
+test("a check that fails while a handoff waits on it is the answer, not one to run again, on either entry", async (t) => {
+  const started = Date.parse("2026-11-12T12:00:00Z");
+  const checks = `repos/example/app/actions/workflows/check.yml/runs?head_sha=${code}&event=pull_request&per_page=100`;
+  const check = { id: 13, head_sha: code, event: "pull_request", created_at: "2026-11-12T12:00:00Z", run_attempt: 1 };
+  for (const handedOff of [false, true]) {
+    startOver();
+    reviewFinds([]);
+    answers({
+      ...delivering(openPr),
+      [checks]: { workflow_runs: [{ ...check, status: "in_progress", updated_at: "2026-11-12T12:00:00Z" }] },
+      "repos/example/app/actions/runs/13/jobs?filter=latest&per_page=100": {
+        jobs: [{ name: "check", status: "in_progress", conclusion: null }],
+      },
+      edit: {},
+    });
+    let clockReads = 0;
+    t.mock.method(Date, "now", () => started + (clockReads++ === 0 ? 0 : 31 * 60_000));
+    const notify = join(root, "notify-ignored.mjs");
+    writeFileSync(notify, `#!${process.execPath}\nfor await (const _ of process.stdin);\n`, { mode: 0o755 });
+    const options = handedOff ? { notifyCommand: notify } : {};
+    const first = readMessage(await run("example/app", about(8), true, options));
+    t.mock.restoreAll();
+    const [retry] = (first.receipt as any).later;
+    // The round's clock reads 12:31 from its second look on, so the handoff began at 12:31 at the latest.
+    assert.ok(JSON.parse(retry.about).checkRerun.began <= started + 31 * 60_000);
+
+    // The check fails half a minute after the first round gave up waiting: during this handoff, so it is the answer.
+    answers({
+      ...delivering(openPr),
+      [checks]: {
+        workflow_runs: [{ ...check, status: "completed", conclusion: "failure", updated_at: "2026-11-12T12:31:30Z" }],
+      },
+      "repos/example/app/actions/runs/13/jobs?filter=latest&per_page=100": {
+        jobs: [{ name: "check", status: "completed", conclusion: "failure" }],
+      },
+      edit: {},
+    });
+    t.mock.method(Date, "now", () => started + 32 * 60_000);
+    const second = run("example/app", { ...about(8), timers: [retry] }, true, options);
+    if (handedOff) assert.match(await second, /交付退回：完整检查没有通过/);
+    else await assert.rejects(second, /完整检查没有通过/);
+    t.mock.restoreAll();
+    assert.doesNotMatch(readFileSync(calls, "utf8"), /rerun-failed-jobs/, handedOff ? "handed off" : "plain");
+  }
+});
+
+test("a handoff that GitHub turned away at first still began when it was asked for", async (t) => {
+  startOver();
+  reviewFinds([]);
+  const checks = `repos/example/app/actions/workflows/check.yml/runs?head_sha=${code}&event=pull_request&per_page=100`;
+  const notify = join(root, "notify-ignored.mjs");
+  writeFileSync(notify, `#!${process.execPath}\nfor await (const _ of process.stdin);\n`, { mode: 0o755 });
+  // Asked at noon, and GitHub fails the very first look at the item, so the round comes back in a minute.
+  answers({ "repos/example/app/issues/8": { fail: "gh: HTTP 502" } });
+  t.mock.method(Date, "now", () => Date.parse("2026-11-12T12:00:00Z"));
+  const asked = { events: [{ subject: "example/app#8", receivedAt: "2026-11-12T12:00:00.000Z" }] };
+  const first = readMessage(await run("example/app", asked, true, { notifyCommand: notify }));
+  t.mock.restoreAll();
+  const [retry] = (first.receipt as any).later;
+
+  // The check fails half a minute after the ask; the round the timer wakes holds only the timer's own, later event.
+  answers({
+    ...delivering(openPr),
+    [checks]: {
+      workflow_runs: [
+        {
+          id: 13,
+          head_sha: code,
+          event: "pull_request",
+          status: "completed",
+          conclusion: "failure",
+          run_attempt: 1,
+          created_at: "2026-11-12T11:50:00Z",
+          updated_at: "2026-11-12T12:00:30Z",
+        },
+      ],
+    },
+    "repos/example/app/actions/runs/13/jobs?filter=latest&per_page=100": {
+      jobs: [{ name: "check", status: "completed", conclusion: "failure" }],
+    },
+    edit: {},
+  });
+  t.mock.method(Date, "now", () => Date.parse("2026-11-12T12:01:00Z"));
+  const woken = { events: [{ subject: "example/app#8", receivedAt: "2026-11-12T12:01:00.000Z" }], timers: [retry] };
+  assert.match(await run("example/app", woken, true, { notifyCommand: notify }), /交付退回：完整检查没有通过/);
+  t.mock.restoreAll();
+  assert.doesNotMatch(readFileSync(calls, "utf8"), /rerun-failed-jobs/);
+});
+
+test("a round the hub retries after a refusal began when the delivery was asked for, so the same failure isn't run again", async (t) => {
+  startOver();
+  reviewFinds([]);
+  answers({
+    ...delivering(openPr),
+    [`repos/example/app/actions/workflows/check.yml/runs?head_sha=${code}&event=pull_request&per_page=100`]: {
+      workflow_runs: [
+        {
+          id: 13,
+          head_sha: code,
+          event: "pull_request",
+          status: "completed",
+          conclusion: "failure",
+          run_attempt: 2,
+          created_at: "2026-11-12T12:00:00Z",
+          updated_at: "2026-11-12T12:10:00Z",
+        },
+      ],
+    },
+    "repos/example/app/actions/runs/13/jobs?filter=latest&per_page=100": {
+      jobs: [{ name: "check", status: "completed", conclusion: "failure" }],
+    },
+  });
+  // Asked at noon; the check failed at ten past, during this handoff; the hub tries the refused round again at half past.
+  t.mock.method(Date, "now", () => Date.parse("2026-11-12T12:30:00Z"));
+  const asked = { events: [{ subject: "example/app#8", receivedAt: "2026-11-12T12:00:00.000Z" }] };
+  await assert.rejects(run("example/app", asked, true), /完整检查没有通过/);
+  assert.doesNotMatch(readFileSync(calls, "utf8"), /rerun-failed-jobs/);
 });
 
 test("a check still stalled after a saved restart returns with its exact cause and notice, without an error retry", async (t) => {

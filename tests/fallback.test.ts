@@ -12,7 +12,7 @@
 // other agent, or the round's merge with one queued meanwhile gives one agent the other's session; work put off to the
 // reset of an agent that is given a fallback only then still waits for the reset; the third failure in a row isn't told when
 // it is the one handed on; a fallback that isn't a registered agent, or is the agent itself, is taken; the owner is told the work
-// waits for the reset when it has gone to a fallback.
+// waits for the reset when it has gone to a fallback; a reset time already past, or more than a week out, holds the agent anyway.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -231,6 +231,30 @@ test("a fallback written while an agent is held takes at once the work put off t
   const taken = it.claim();
   assert.deepEqual([taken?.run, taken?.agent.id], [job.run, "a2"]);
   it.check();
+});
+
+test("a reset time already past, or more than a week out, is a misread and holds nothing", () => {
+  // A usage limit resets within a week: a time outside that is read wrong, and holding the agent to it would cost it a
+  // week or more of work. The round then goes on like any other failure instead.
+  for (const [said, minutes] of [
+    ["more than a week out", 9 * 24 * 60],
+    ["already past", -60],
+  ] as const) {
+    const it = hub();
+    it.message("#1");
+    const job = it.claim();
+    it.act("finish", job.run, job.token, it.limited(minutes));
+    assert.deepEqual(it.notices(), [], `${said}: a misread time puts no hold on a1, so the owner is told nothing`);
+    assert.equal(it.claim(), null, `${said}: the round waits the usual backoff, not a reset`);
+    it.pass(5);
+    const again = it.claim();
+    assert.deepEqual(
+      [again?.run, again?.agent.id],
+      [job.run, "a1"],
+      `${said}: it goes back to a1 itself, not to its fallback`,
+    );
+    it.check();
+  }
 });
 
 test("a fallback has to be another registered agent", () => {
