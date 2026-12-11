@@ -1,11 +1,12 @@
 // Which service runs this on a machine. Failure cases: doctor says a service running from a system-level unit isn't
 // running; an update takes that unit for its own, writes a user-level one beside it, and fails where there's no user
 // manager or starts a second hub where there is; running the installer again, which is how it updates, does the same through
-// `service install`; a user-level service isn't restarted by an update; a Mac is asked about
+// `service install`; a user-level service isn't restarted by an update; a manually started hub keeps running old code with no
+// restart instruction, and on Windows one the Startup folder brings back is told to start a second; a Mac is asked about
 // systemd; a service just started counts as done before its hub answers, so the command run next finds nothing there.
 // The fake systemctl stands in for both managers, and no test installs anything real.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -117,6 +118,24 @@ test("with no service at all an update starts none and says nothing", () => {
   systemctl({});
   assert.equal(restartService(), undefined);
   assert.equal(existsSync(userUnits), false);
+});
+
+test("an update tells someone who started the hub by hand to restart it", () => {
+  systemctl({});
+  const manual = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", "agent-autoloop.ts", "up"], {
+    stdio: "ignore",
+  });
+  writeFileSync(join(home, "up.pid"), String(manual.pid));
+  try {
+    const said = restartService()!;
+    assert.match(said, /手动启动/);
+    assert.match(said, /重新运行 agent-autoloop up/);
+    if (actual === "win32")
+      assert.match(said, /「启动」文件夹的，结束 .*up\.pid 里记着的进程，十秒后会自动用新代码拉起/);
+    assert.equal(existsSync(userUnits), false);
+  } finally {
+    manual.kill();
+  }
 });
 
 test("a Mac isn't asked about systemd", { skip: actual !== "darwin" }, () => {

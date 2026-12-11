@@ -6,10 +6,13 @@
 // or prints one of them wider than the terminal. An agent out of quota doesn't say when it starts taking work again.
 // The replay command it prints, copied as it is, runs something else: a rule name with $ or a backquote expands, one
 // starting with # turns the rest of the line into a comment. One with a fallback doesn't say who has its work meanwhile.
+// A stopped run doesn't say how many events it had recorded that will never be dispatched again, nor the command that
+// starts that work over, so the owner learns the work was dropped only if they go looking for it; one whose rule is gone
+// offers that command all the same, and it names a rule that no longer exists.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { execFileSync } from "node:child_process";
-import { colorFor, render, replayCommand, width } from "../cli/status.ts";
+import { colorFor, render, replayCommand, runRows, width } from "../cli/status.ts";
 
 const now = "2026-11-07T02:00:00.000Z"; // 10:00 in Asia/Shanghai
 const run = (id: number, state: string, rule: string, more: object = {}) => ({
@@ -112,6 +115,43 @@ test("what waits for the owner comes first, then what's going on, then what only
   assert.doesNotMatch(text, /第二段/);
   assert.match(text, /https:\/\/example\.com\/x/);
   assert.doesNotMatch(text, /\]\(/, "a link shows as its words and its address, not markdown");
+});
+
+test("a stopped run says how many of its events will never be dispatched again, and how to start them over", () => {
+  const stopped = (id: number, rule: string, eventCount: number) => ({
+    ...run(id, "cancelled", rule, { summary: "已停止" }),
+    eventCount,
+  });
+  const lines = render(
+    {
+      ...state,
+      lines: [...state.lines, { name: "早 报", every: "每天 9:00", next: "2026-11-08T01:00:00.000Z", paused: null }],
+      runs: [
+        stopped(9, "早 报", 3),
+        run(8, "done", "早报", { summary: "好了" }),
+        stopped(7, "早报", 0),
+        stopped(6, "删掉的", 2),
+      ],
+    },
+    { color: false, columns: 100 },
+  ).split("\n");
+  const said = lines.filter((line) => line.includes("不会再派发"));
+  assert.equal(
+    said.length,
+    1,
+    "only a stopped run that held events says it; a run that finished, an empty one and one whose rule is gone say nothing",
+  );
+  assert.match(said[0], /名下 3 条事件/);
+  assert.match(said[0], /agent-autoloop run '早 报'/, "the rule name is quoted, so the printed command runs that rule");
+  assert.ok(
+    lines.every((line) => width(line) <= 100),
+    "and it stays inside the width",
+  );
+  const page = runRows({ now, timezone: state.timezone }, [stopped(5, "早报", 2)], { color: false, columns: 100 });
+  assert.ok(
+    page.some((line) => line.includes("名下 2 条事件")),
+    "a page of one rule's runs, which has no rule list, still says it",
+  );
 });
 
 test("a paused rule says since when, how many events it has skipped, the latest of them, and that there are more", () => {

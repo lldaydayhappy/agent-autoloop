@@ -150,6 +150,8 @@ function runView(run: Row, all: Reads["all"], tags: string[]) {
     stopping: run.cancel_at !== null,
     manual: Boolean(run.manual),
     events: all<Row>(EVENTS_OF_RUN, [run.id]),
+    // The list is capped for the page; how many there are is what a stopped round has to report.
+    eventCount: all<{ count: number }>("SELECT COUNT(*) AS count FROM run_events WHERE run_id = ?", [run.id])[0].count,
   };
 }
 

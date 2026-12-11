@@ -35,6 +35,7 @@ export async function poll(repo: string, dispatch = false) {
       issues.map(async (issue) => {
         if (!issue.pull_request || hasLabel(issue, "deliver")) return null;
         const pr = await readTogether(repo, `pulls/${issue.number}`);
+        if (pr.state === "closed" && !pr.merged_at) return null;
         if (!hasLabel(pr, "deliver-attended") || hasLabel(pr, "deliver")) return null;
         const { statuses } = await readTogether(repo, `commits/${pr.head.sha}/status?per_page=100`);
         const failure = statuses.find((item: any) => item.context === "delivery");

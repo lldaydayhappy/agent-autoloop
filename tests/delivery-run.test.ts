@@ -619,7 +619,7 @@ test("a round the hub retries after a refusal began when the delivery was asked 
   assert.doesNotMatch(readFileSync(calls, "utf8"), /rerun-failed-jobs/);
 });
 
-test("a check still stalled after a saved restart returns with its exact cause and notice, without an error retry", async (t) => {
+test("a check still stalled after a saved restart returns with its exact cause, marked to wait for its agent, without an error retry", async (t) => {
   startOver();
   reviewFinds([]);
   const reason =
@@ -673,15 +673,76 @@ appendFileSync(${JSON.stringify(notices)}, input + "\\n");
   assert.equal(lastStatus("delivery").description, reason);
   assert.equal(phases.at(-1), "returned");
   assert.ok(!phases.includes("retrying"));
-  const sent = readFileSync(notices, "utf8")
+  // Nobody is told yet: the agent that handed it over gets the half hour to take it up.
+  assert.equal(readFileSync(notices, "utf8"), "");
+  const called = readFileSync(calls, "utf8");
+  assert.match(
+    called,
+    /pr edit 8 --repo example\/app --add-label deliver-attended --remove-label deliver,deliver-review/,
+  );
+  assert.doesNotMatch(called, /pr ready/);
+});
+
+test("a return no agent took up reaches the owner after half an hour, once, merged or open, and never once closed unmerged", async (t) => {
+  const notices = join(root, "late-notices.txt");
+  const notify = join(root, "notify-late.mjs");
+  writeFileSync(
+    notify,
+    `#!${process.execPath}
+import { appendFileSync } from "node:fs";
+let input = "";
+for await (const chunk of process.stdin) input += chunk;
+appendFileSync(${JSON.stringify(notices)}, input + "\\n");
+`,
+    { mode: 0o755 },
+  );
+  const reason = "审查清单已出，待负责人核实处理";
+  const waiting = [{ name: "deliver-attended" }];
+  const returned = (pr: object) => {
+    startOver();
+    writeFileSync(notices, "");
+    const failed = { sha: code, context: "delivery", state: "failure", description: reason };
+    writeFileSync(statuses, JSON.stringify({ ...failed, created_at: "2026-11-12T12:00:00Z" }) + "\n");
+    answers({
+      "repos/example/app/issues/8": { number: 8, labels: waiting, pull_request: {} },
+      "repos/example/app/pulls/8": { ...openPr, title: "修登录页", labels: waiting, ...pr },
+      edit: {},
+    });
+  };
+  const at = (time: string) => t.mock.method(Date, "now", () => Date.parse(time));
+
+  returned({});
+  at("2026-11-12T12:29:00Z");
+  assert.match(await run("example/app", about(8), true, { notifyCommand: notify }), /没事可做/);
+  t.mock.restoreAll();
+  assert.equal(readFileSync(notices, "utf8"), "");
+
+  at("2026-11-12T12:31:00Z");
+  assert.match(await run("example/app", about(8), true, { notifyCommand: notify }), /已转告/);
+  t.mock.restoreAll();
+  const [sent] = readFileSync(notices, "utf8")
     .trim()
     .split("\n")
     .map((line) => JSON.parse(line));
-  assert.equal(sent.length, 1);
-  assert.ok(sent[0].text.includes(reason));
-  const called = readFileSync(calls, "utf8");
-  assert.match(called, /pr edit 8 --repo example\/app --remove-label deliver,deliver-review/);
-  assert.doesNotMatch(called, /pr ready/);
+  assert.match(
+    sent.text,
+    /^example\/app 的「修登录页」被上线流程退回半小时了，交它的 Agent 一直没回来处理，需要你安排人接手。\n/,
+  );
+  assert.ok(sent.text.includes(`退回原因：${reason}`));
+  assert.match(readFileSync(calls, "utf8"), /pr edit 8 --repo example\/app --remove-label deliver-attended/);
+
+  // Merged but its release failed: still someone's to pick up.
+  returned({ state: "closed", merged_at: "2026-11-12T11:59:00Z" });
+  at("2026-11-12T12:31:00Z");
+  assert.match(await run("example/app", about(8), true, { notifyCommand: notify }), /已转告/);
+  t.mock.restoreAll();
+  assert.equal(readFileSync(notices, "utf8").trim().split("\n").length, 1);
+
+  returned({ state: "closed" });
+  at("2026-11-12T12:31:00Z");
+  assert.match(await run("example/app", about(8), true, { notifyCommand: notify }), /没事可做/);
+  t.mock.restoreAll();
+  assert.equal(readFileSync(notices, "utf8"), "");
 });
 const dataLoss = [{ level: "高", title: "数据会丢", how: "每次保存都会", text: "先修复" }];
 

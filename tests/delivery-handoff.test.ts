@@ -33,9 +33,9 @@ test("the retry receipt keeps a check restart and re-run across errors and drops
   assert.deepEqual(JSON.parse(changed.about), { head: "b".repeat(40), github: 0, execution: 1 });
 });
 
-test("an attended return is eligible for notice only after three minutes and without a fresh handoff", () => {
+test("a return waiting for its agent is eligible for notice only after half an hour and without a fresh handoff", () => {
   const labels = [{ name: "deliver-attended" }];
-  const failed = { state: "failure", created_at: "2026-10-30T11:57:00Z", description: "请修复" };
+  const failed = { state: "failure", created_at: "2026-10-30T11:30:00Z", description: "请修复" };
   assert.equal(unattendedFailure(labels, failed, now), true);
   assert.equal(unattendedFailure(labels, failed, now - 1), false);
   assert.equal(unattendedFailure([...labels, { name: "deliver" }], failed, now), false);
@@ -79,7 +79,7 @@ test(
   () => {
     // 300 code points but 301 code units, so a cut counted in units lands inside the last one.
     const reason = "a".repeat(299) + "😀";
-    tellReturn(notify, "example/app", 7, "a".repeat(40), reason);
+    tellReturn(notify, "example/app", { number: 7, title: "改动" }, "a".repeat(40), reason);
     const returned = JSON.parse(readFileSync(notices, "utf8").trim()).text;
     assert.deepEqual(loneUnits(returned), []);
     assert.ok(returned.includes(reason));

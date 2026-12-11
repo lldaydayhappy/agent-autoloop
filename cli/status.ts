@@ -147,11 +147,22 @@ export function runRows(state: any, runs: any[], { color, columns }: { color: bo
     out.push(
       `  ${dim(pad(ended[index], timeRoom))} ${dim(pad(`#${run.id}`, runRoom))} ${style(pad(label, lookRoom))} ${run.rule}`,
     );
+    // A stopped round keeps its events linked to it, so nothing dispatches them again: say so, or nobody knows work was dropped.
+    // One stopped because its rule is gone already says so, and the command would name a rule that no longer exists. A page
+    // of one rule's runs carries no rule list: what can't be told is offered as before.
+    const ruleKept = !state.lines || state.lines.some((line: any) => line.name === run.rule);
+    const stranded =
+      run.state === "cancelled" && run.eventCount > 0 && ruleKept
+        ? `名下 ${run.eventCount} 条事件不会再派发，要再做：agent-autoloop run ${shellWord(run.rule)}`
+        : null;
     const outcome = run.error || run.summary;
-    if (!outcome) return;
-    const look = run.error ? red : run.state === "nothing" ? dim : (text: string) => text;
+    if (!outcome && !stranded) return;
     const indent = " ".repeat(width(before));
-    for (const line of wrap(unlinked(outcome), room - indent.length, 2)) out.push(indent + look(line));
+    if (outcome) {
+      const look = run.error ? red : run.state === "nothing" ? dim : (text: string) => text;
+      for (const line of wrap(unlinked(outcome), room - indent.length, 2)) out.push(indent + look(line));
+    }
+    if (stranded) for (const line of wrap(stranded, room - indent.length, 2)) out.push(indent + dim(line));
   });
   return out;
 }

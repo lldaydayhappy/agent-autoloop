@@ -58,9 +58,10 @@ async function handoff(
     if (!hasLabel(current, "deliver")) return { text: "没事可做：交付标记已撤掉", exit: 2 };
     head = current.head.sha;
     if (current.auto_merge) await disableAuto(number, io);
-    if (!hasLabel(current, "deliver-attended") && notify) tellReturn(notify, repo, number, head, reason);
     await status(io, head, "delivery", "failure", reason);
-    gh(["pr", "edit", String(number), "--repo", repo, "--remove-label", "deliver,deliver-review"]);
+    // The owner hears only if no agent takes the return up within the half hour: the mark lets the hub's look find it then.
+    const awaited = notify && !hasLabel(current, "deliver-attended") ? ["--add-label", "deliver-attended"] : [];
+    gh(["pr", "edit", String(number), "--repo", repo, ...awaited, "--remove-label", "deliver,deliver-review"]);
     await io.report?.("returned", head, { detail });
     return { text: `交付退回：${reason}`, exit: 1 };
   };
@@ -80,8 +81,10 @@ async function handoff(
       if (notify && hasLabel(pr, "deliver-attended")) {
         const { statuses } = await io.api(`commits/${head}/status?per_page=100`);
         const latest = statuses.find((item: any) => item.context === "delivery");
-        if (unattendedFailure(pr.labels, latest)) {
-          tellReturn(notify, repo, number, head, latest.description);
+        // A closed, unmerged change needs nobody; a merged one whose release failed still does.
+        const dropped = pr.state === "closed" && !pr.merged_at;
+        if (!dropped && unattendedFailure(pr.labels, latest)) {
+          tellReturn(notify, repo, pr, head, latest.description);
           gh(["pr", "edit", String(number), "--repo", repo, "--remove-label", "deliver-attended"]);
           return { text: "已转告无人领取的交付结果" };
         }
