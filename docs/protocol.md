@@ -321,7 +321,7 @@ POST /v1/runs/12/cancel     {}
 
 `agent-autoloop status`、`answer`、`resolve`、`stop` 就是这几个请求。
 
-停掉一轮时，它名下已经记下的事件不会再派发，`replay` 也补不到（那些事件不是暂停跳过的）：`status` 在这一轮下面写明有几条（`runs[].eventCount`；因为规则删掉或改名停下的不写，那一轮的说明里已经讲了），`stop` 当场也说一句，要再做就用 `agent-autoloop run` 重新起一轮。正在跑的一轮要等接单程序确认停了才算停。
+停掉一轮时，它名下已经记下的事件不会再派发，`replay` 也补不到（那些事件不是暂停跳过的）：`status` 在这一轮下面写明有几条（`runs[].eventCount`；因为规则删掉或改名停下的不写，那一轮的说明里已经讲了），`stop` 当场也说一句。要再做就用 `agent-autoloop run` 重新起一轮，这一轮的事件都是同一个事项的，命令里带上 `--subject`；重新起的一轮是一条新的 `run.manual` 事件，原来事件的正文不会带过去。正在跑的一轮要等接单程序确认停了才算停，之前它还可能照常交回结果，等 `status` 里显示停了再重新起。
 
 `agents` 里每一项多一个 `limited`：用量到上限、还没到恢复时间时是 `{ "until", "reason", "since" }`（`reason` 是 Agent 的原话），否则是 `null`。写了替补的还带 `fallback`：替补 Agent 的编号。
 

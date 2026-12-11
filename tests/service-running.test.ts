@@ -26,7 +26,8 @@ process.env.PATH = `${fakes}:${process.env.PATH}`;
 const actual = process.platform;
 const onLinux = () => Object.defineProperty(process, "platform", { value: "linux" });
 onLinux();
-const { restartService, serviceRunning, systemUnit, untilAnswering } = await import("../host/service.ts");
+const { notFromService, restartService, serviceRunning, systemUnit, untilAnswering } =
+  await import("../host/service.ts");
 
 /** `system` and `user` are the units running; without a user manager every --user call fails, as it does for root. */
 function systemctl({ system = false, user = false, manager = true }) {
@@ -130,12 +131,16 @@ test("an update tells someone who started the hub by hand to restart it", () => 
     const said = restartService()!;
     assert.match(said, /手动启动/);
     assert.match(said, /重新运行 agent-autoloop up/);
-    if (actual === "win32")
-      assert.match(said, /「启动」文件夹的，结束 .*up\.pid 里记着的进程，十秒后会自动用新代码拉起/);
     assert.equal(existsSync(userUnits), false);
   } finally {
     manual.kill();
   }
+});
+
+test("on Windows a hub the Startup folder brings back is told to end it, not to start a second", () => {
+  assert.match(notFromService(true), /「启动」文件夹的，结束 .*up\.pid 里记着的进程，十秒后会自动用新代码拉起/);
+  assert.match(notFromService(true), /手动启动的，先结束正在运行的 agent-autoloop up/);
+  assert.doesNotMatch(notFromService(false), /启动」文件夹/);
 });
 
 test("a Mac isn't asked about systemd", { skip: actual !== "darwin" }, () => {

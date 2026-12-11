@@ -902,7 +902,10 @@ async function checkConformance(args: string[]) {
 async function stop(args: string[]) {
   const id = runOf(args[0], "用法：agent-autoloop stop <第几轮>");
   await ownerClient().cancel(id);
-  console.log("通知它停了。它名下记下的事件不会再派发，要再做就用 agent-autoloop run 重新起一轮。");
+  // One that's running may still finish and hand its work in: starting it over is for once it has stopped.
+  console.log(
+    "通知它停了。停下以后，它名下记下的事件不会再派发；要再做，等 agent-autoloop status 里这一轮显示「停了」，照那里的命令重新起一轮。",
+  );
 }
 
 /** A command run right after starting the service would find no hub yet: this machine's is waited for, if it has one. */

@@ -148,6 +148,14 @@ test("a stopped run says how many of its events will never be dispatched again, 
     "and it stays inside the width",
   );
   const page = runRows({ now, timezone: state.timezone }, [stopped(5, "早报", 2)], { color: false, columns: 100 });
+  const matter = {
+    ...stopped(4, "交付", 1),
+    events: [{ source: "github", type: "pr.ready", subject: "acme/app#12", summary: "" }],
+  };
+  const [one] = runRows({ now, timezone: state.timezone }, [matter], { color: false, columns: 100 }).filter((line) =>
+    line.includes("不会再派发"),
+  );
+  assert.match(one, /agent-autoloop run 交付 --subject acme\/app#12$/, "a round of one matter names it");
   assert.ok(
     page.some((line) => line.includes("名下 2 条事件")),
     "a page of one rule's runs, which has no rule list, still says it",
