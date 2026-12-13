@@ -233,6 +233,7 @@ export async function deliver(
   let round = 0;
   let heldLock = false;
   if (io.checkRerun?.head !== head) io.checkRerun = { head, began: io.askedAt ?? io.now?.() ?? Date.now() };
+  const began = io.checkRerun.began;
   let prechecked: {
     head: string;
     base: string;
@@ -275,6 +276,7 @@ export async function deliver(
           if (!(await io.contains(head, pr.head.sha)))
             throw new DeliverySuperseded("同步后的分支不包含原来的提交，等待重新交付");
           head = pr.head.sha;
+          io.checkRerun = { head, began };
           await status(io, head, "delivery", "pending", "已同步 main，正在审查、检查和核实发布");
           // GitHub syncs with main as it is by then, which may be newer than what was read above: against the older one, those
           // commits would be reviewed as the branch's own.
@@ -384,8 +386,7 @@ export async function deliver(
             // description put right), so the failed jobs run once more and that result decides. One that fails during
             // this handoff is the answer.
             const now = io.now?.() ?? Date.now();
-            if (io.checkRerun?.head !== head) io.checkRerun = { head, began: now };
-            const asked = io.checkRerun;
+            const asked = io.checkRerun!;
             const stale = await newestCheck(head, config, io);
             const shown = () => {
               // The poll's own limit is for a check that never ends, not for the moment a re-run takes to show.

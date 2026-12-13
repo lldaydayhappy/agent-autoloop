@@ -44,3 +44,37 @@ test("github: an issue comment carries its full words and the issue as its subje
   assert.ok(!/[\ud800-\udbff]$/.test(event.detail), "not cut through a character");
   assert.equal(event.link, "https://github.com/example/widgets/issues/42#issuecomment-1");
 });
+
+test("github: a pull request review carries the reviewer's words and link", () => {
+  const body = JSON.stringify({
+    action: "submitted",
+    repository: { full_name: "example/widgets" },
+    pull_request: {
+      number: 42,
+      title: "Add a widget",
+      body: "The pull request's old description",
+      html_url: "https://github.com/example/widgets/pull/42",
+    },
+    review: {
+      body: "Please handle the empty widget before merging.",
+      html_url: "https://github.com/example/widgets/pull/42#pullrequestreview-1",
+      state: "changes_requested",
+    },
+  });
+  const signature = `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
+  const [event] = github({
+    headers: {
+      "x-hub-signature-256": signature,
+      "x-github-event": "pull_request_review",
+      "x-github-delivery": "delivery-2",
+    },
+    body,
+    secret,
+  });
+
+  assert.equal(event.type, "pull_request_review.submitted");
+  assert.equal(event.subject, "example/widgets#42");
+  assert.equal(event.summary, "Please handle the empty widget before merging.");
+  assert.equal(event.detail, "Please handle the empty widget before merging.");
+  assert.equal(event.link, "https://github.com/example/widgets/pull/42#pullrequestreview-1");
+});

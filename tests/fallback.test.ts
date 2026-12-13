@@ -12,7 +12,10 @@
 // other agent, or the round's merge with one queued meanwhile gives one agent the other's session; work put off to the
 // reset of an agent that is given a fallback only then still waits for the reset; the third failure in a row isn't told when
 // it is the one handed on; a fallback that isn't a registered agent, or is the agent itself, is taken; the owner is told the work
-// waits for the reset when it has gone to a fallback; a reset time already past, or more than a week out, holds the agent anyway.
+// waits for the reset when it has gone to a fallback; a reset time already past, or more than a week out, holds the agent anyway;
+// with all of them held, a manual round that gets through leaves the rest waiting for the first one back, or a round loses the
+// session of the one that last had it; work bound for a fallback on a machine that's gone isn't told of there, and is told
+// of on the held agent's instead; a review taken into a round that is then handed on doesn't go on in that agent's session.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -25,19 +28,19 @@ const env = { secret: "fallback", publicUrl: "https://hub.test" };
 const given = JSON.parse(readFileSync(new URL("./rules.fixture.json", import.meta.url), "utf8"));
 const MINUTE = 60_000;
 
-/** The fixture's agents, all on w1, each with the fallback given here, and its one rule for feedback. */
-function rulesWith(fallbacks: Record<string, string>) {
+/** The fixture's agents, on w1 unless put elsewhere, each with the fallback given here, and its one rule for feedback. */
+function rulesWith(fallbacks: Record<string, string>, machines: Record<string, string> = {}) {
   const agents = Object.fromEntries(
     Object.entries(given.agents).map(([id, agent]) => [
       id,
-      { ...(agent as object), worker: "w1", ...(fallbacks[id] && { fallback: fallbacks[id] }) },
+      { ...(agent as object), worker: machines[id] ?? "w1", ...(fallbacks[id] && { fallback: fallbacks[id] }) },
     ]),
   );
   const rules = given.rules.filter((rule: { name: string }) => rule.name === "意见");
   return JSON.stringify({ ...given, agents, rules });
 }
 
-function hub(fallbacks: Record<string, string> = { a1: "a2", a2: "a3" }) {
+function hub(fallbacks: Record<string, string> = { a1: "a2", a2: "a3" }, machines: Record<string, string> = {}) {
   let view = empty();
   let now = Date.UTC(2026, 11, 7, 1, 27);
   const log: Fact[] = [];
@@ -47,7 +50,7 @@ function hub(fallbacks: Record<string, string> = { a1: "a2", a2: "a3" }) {
     view = evolve(view, decided.facts);
     return decided.value;
   };
-  act("rules", parseRules(rulesWith(fallbacks), 0, "UTC"));
+  act("rules", parseRules(rulesWith(fallbacks, machines), 0, "UTC"));
   let events = 0;
   let claims = 0;
   return {
@@ -64,6 +67,7 @@ function hub(fallbacks: Record<string, string> = { a1: "a2", a2: "a3" }) {
     at: (minutes: number) => new Date(now + minutes * MINUTE).toISOString(),
     notices: () => rows(view, "cards").filter((card) => card.key.startsWith("limit:")),
     cards: () => rows(view, "cards"),
+    run: (id: number) => view.get("runs", id)!,
     question: () => rows(view, "cards").find((card) => card.kind === "ask")!.id,
     check: () => invariants(view, log),
   };
@@ -126,6 +130,65 @@ test("a held fallback is passed over, and with all of them held the round waits 
   it.act("tick");
   job = it.claim();
   assert.deepEqual([job?.run, job?.agent.id], [round, "a2"], "the first one back takes it");
+  it.check();
+});
+
+test("with all of them held, a manual round that gets through sends at once what waits for the first one back", () => {
+  // a2 is back first, so the round waits for a2's reset, not a1's: getting through says a1 works again all the same.
+  const it = hub();
+  it.message("#1");
+  let job = it.claim();
+  const round = job.run;
+  it.act("finish", job.run, job.token, it.limited(60));
+  job = it.claim();
+  it.act("finish", job.run, job.token, it.limited(30));
+  job = it.claim();
+  it.act("finish", job.run, job.token, it.limited(90));
+  assert.equal(it.claim(), null, "all held");
+  it.act("runRule", "意见", "owner", { subject: "#2" });
+  job = it.claim();
+  assert.deepEqual([job?.agent.id, job?.run === round], ["a1", false], "the owner's round tries the rule's own agent");
+  it.act("finish", job.run, job.token, { outcome: "done" });
+  const next = it.claim();
+  assert.deepEqual([next?.run, next?.agent.id], [round, "a1"], "a1 is back: the round goes now");
+  it.check();
+});
+
+test("with all of them held, a round keeps the session of the one that last had it, for when that one is back first", () => {
+  const it = hub();
+  it.message("#1");
+  let job = it.claim();
+  it.act("finish", job.run, job.token, it.limited(60));
+  job = it.claim();
+  it.act("finish", job.run, job.token, it.limited(90));
+  job = it.claim();
+  assert.equal(job.agent.id, "a3");
+  it.act("finish", job.run, job.token, { ...it.limited(30), session: "S" });
+  assert.equal(it.claim(), null, "all held");
+  it.pass(30);
+  it.act("tick");
+  const back = it.claim();
+  assert.deepEqual(
+    [back?.run, back?.agent.id, back?.session],
+    [job.run, "a3", "S"],
+    "a3 is back first, and goes on in S",
+  );
+  it.check();
+});
+
+test("work for a fallback on a machine that's gone is told of there, not on the held agent's", () => {
+  const it = hub({ a1: "a2" }, { a2: "w2" });
+  it.message("#1");
+  const job = it.claim();
+  it.act("finish", job.run, job.token, it.limited(3 * 60));
+  // These come in while a1 is held: theirs is a2's work all the same, though nothing has handed them on yet.
+  it.message("#2");
+  it.message("#3");
+  it.pass(11);
+  it.act("tick");
+  const offline = (worker: string) => it.cards().filter((card) => card.key.startsWith(`worker:${worker}:offline:`));
+  assert.match(offline("w2")[0]?.text ?? "", /有 3 件任务/, "all three wait for w2");
+  assert.deepEqual(offline("w1"), [], "nothing waiting can go to w1 while a1 is held");
   it.check();
 });
 
@@ -198,6 +261,14 @@ test("a session goes on only with the agent that has it", () => {
   waiting.it.act("tick");
   const again = waiting.it.claim();
   assert.deepEqual([again?.agent.id, again?.session], ["a1", "S"], "the round stays a1's, in its own session");
+  // a1 then hits its limit: the round goes to a2, and the review it took in goes on in a2's session.
+  waiting.it.act("finish", again.run, again.token, { ...waiting.it.limited(60), session: "S" });
+  const handed = waiting.it.claim();
+  assert.deepEqual(
+    [handed?.agent.id, handed?.session],
+    ["a2", "T"],
+    "T is a2's, and the review in the round was set there",
+  );
   waiting.it.check();
   // It comes due while a1's round runs, and that round breaks before it has a session.
   const running = reviewing();

@@ -18,15 +18,22 @@ export default function github({ headers, body, secret }: Input) {
   const type = (payload.action ? `${kind}.${payload.action}` : kind).toLowerCase().replace(/[^a-z0-9_.-]/g, "-");
   const repo = String(payload.repository?.full_name ?? "");
   const number = object?.number ? `#${object.number}` : "";
+  const words = payload.comment?.body ?? payload.review?.body;
   return [
     {
       id: String(headers["x-github-delivery"] ?? ""),
       type,
       subject: `${repo}${number}`.replace(/[^A-Za-z0-9#._:/@-]/g, "-").slice(0, 100),
-      summary: fit(String(payload.comment?.body ?? object?.title ?? payload.head_commit?.message ?? ""), 200),
-      detail: fit(String(payload.comment?.body ?? object?.body ?? ""), 4000),
+      summary: fit(String(words ?? object?.title ?? payload.head_commit?.message ?? ""), 200),
+      detail: fit(String(words ?? object?.body ?? ""), 4000),
       link: encodeURI(
-        String(payload.comment?.html_url ?? object?.html_url ?? payload.repository?.html_url ?? ""),
+        String(
+          payload.comment?.html_url ??
+            payload.review?.html_url ??
+            object?.html_url ??
+            payload.repository?.html_url ??
+            "",
+        ),
       ).slice(0, 500),
     },
   ];

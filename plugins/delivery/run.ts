@@ -29,13 +29,15 @@ import {
 const STILL_RUNNING = "完整检查还在跑，一分钟后接着等";
 
 type Options = DeliveryOptions & { progressCommand?: string; notifyCommand?: string; direct?: boolean };
-type Context = { events: { subject: string; receivedAt?: string }[] } & {
+type Context = { events: { subject: string; type?: string; receivedAt?: string }[] } & {
   answers?: unknown[];
   timers?: Parameters<typeof retryHandoff>[0];
 };
 /** When the newest of the round's events reached the hub: a round the hub retries after a refusal still began then. */
 function askedAt(context: Context) {
-  const times = context.events.map((event) => Date.parse(event.receivedAt ?? "")).filter(Number.isFinite);
+  const fresh = context.events.filter((event) => event.type && event.type !== "timer.due");
+  const source = fresh.length ? fresh : context.timers?.length ? [] : context.events;
+  const times = source.map((event) => Date.parse(event.receivedAt ?? "")).filter(Number.isFinite);
   return times.length ? Math.max(...times) : undefined;
 }
 type HandoffResult = { text: string; exit?: 1 | 2; retry?: NonNullable<ReturnType<typeof retryHandoff>> };
@@ -77,6 +79,7 @@ async function handoff(
     pr = await io.api(`pulls/${number}`);
     head = pr.head.sha;
     if (io.checkRecovery?.head !== head) io.checkRecovery = undefined;
+    if (io.checkRerun?.head !== head) io.checkRerun = undefined;
     if (!hasLabel(pr, "deliver")) {
       if (notify && hasLabel(pr, "deliver-attended")) {
         const { statuses } = await io.api(`commits/${head}/status?per_page=100`);
@@ -84,7 +87,7 @@ async function handoff(
         // A closed, unmerged change needs nobody; a merged one whose release failed still does.
         const dropped = pr.state === "closed" && !pr.merged_at;
         if (!dropped && unattendedFailure(pr.labels, latest)) {
-          tellReturn(notify, repo, pr, head, latest.description);
+          tellReturn(notify, repo, pr, head, latest.description, latest.id ?? latest.created_at);
           gh(["pr", "edit", String(number), "--repo", repo, "--remove-label", "deliver-attended"]);
           return { text: "已转告无人领取的交付结果" };
         }
@@ -118,7 +121,7 @@ async function handoff(
         error = writeError;
       }
     }
-    head = io.checkRecovery?.head ?? head;
+    head = io.checkRerun?.head ?? io.checkRecovery?.head ?? head;
     const hiccup = isGitHubHiccup(error);
     // The round's own output keeps the whole message; the board and the commit get the first line of what failed said.
     const message = error instanceof Error ? error.message : String(error);

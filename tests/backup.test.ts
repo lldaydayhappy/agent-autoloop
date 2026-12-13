@@ -4,7 +4,8 @@
 // WAL included; a restore killed while copying leaves a home without its database, key or config; a database too broken to read
 // stops the restore that would replace it; an empty database is taken for a backup and put in place of a working home; a
 // restore runs while anything has the database open, a hub started some other way or between requests included; a restore runs
-// without being confirmed; a backup that fails halfway leaves its files behind, and a retry is refused as not empty.
+// without being confirmed; a backup that fails halfway leaves its files behind, and a retry is refused as not empty; a home
+// nothing was installed in backs up an empty database and calls it a backup.
 import assert from "node:assert/strict";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import {
@@ -117,6 +118,13 @@ test("a backup into an empty folder that's already there makes it private: it ho
 });
 
 test("a backup that fails halfway removes what it wrote, so the same folder can be tried again", async () => {
+  // A home nothing was installed in yet: refused before anything is written. Copying from it instead would open the missing
+  // database as a new empty one and hand back a folder that only `restore` would later refuse.
+  const unset = folder();
+  const refused = join(folder(), "snapshot");
+  await assert.rejects(backup(unset, refused), /还没装好/);
+  assert.ok(!existsSync(refused), "no folder is made for a backup that was refused");
+
   const broken = folder();
   withWal(broken);
   mkdirSync(join(broken, "config.json"));

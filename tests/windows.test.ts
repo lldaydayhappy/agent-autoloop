@@ -451,7 +451,7 @@ test("Windows init keeps its keys private even inside a shared directory", { ski
 test("Windows notification text remains data in PowerShell", { skip: !windows }, async () => {
   const { notifyCommand } = await import("../plugins/desktop/channel.ts");
   const title = "中文 '; throw 'injected' & <tag> %PATH%\nsecond line";
-  const [program, args] = notifyCommand(title, "win32");
+  const [program, args] = notifyCommand(title, "ask", "win32");
   assert.equal(program, POWERSHELL);
   const script = Buffer.from(args.at(-1)!, "base64")
     .toString("utf16le")

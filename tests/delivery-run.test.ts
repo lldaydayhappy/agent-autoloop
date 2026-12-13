@@ -403,7 +403,8 @@ test("a closed unmerged handoff records failure before clearing its queue labels
 test("a check restarted after syncing main is saved under the synchronized head when GitHub fails", async (t) => {
   startOver();
   reviewFinds([]);
-  t.mock.method(Date, "now", () => Date.parse("2026-11-12T00:00:00Z"));
+  const began = Date.parse("2026-11-12T00:00:00Z");
+  t.mock.method(Date, "now", () => began);
   const checks = `repos/example/app/actions/workflows/check.yml/runs?head_sha=${code}&event=pull_request&per_page=100`;
   const queued = { head_sha: code, event: "pull_request", status: "queued", created_at: "2026-11-11T00:00:00Z" };
   answers({
@@ -423,7 +424,13 @@ test("a check restarted after syncing main is saved under the synchronized head 
   );
   assert.equal(message.problem, undefined);
   const [retry] = (message.receipt as any).later;
-  assert.deepEqual(JSON.parse(retry.about), { head: code, github: 1, execution: 0, checkAfter: 10 });
+  assert.deepEqual(JSON.parse(retry.about), {
+    head: code,
+    github: 1,
+    execution: 0,
+    checkAfter: 10,
+    checkRerun: { head: code, began },
+  });
   assert.deepEqual(
     readFileSync(calls, "utf8")
       .split("\n")
@@ -453,7 +460,10 @@ test("an execution error says its cause in the round's result", async (t) => {
   );
   assert.match(String(message.summary), /交付步骤暂时出错（.*审查超过 30 分钟没有完成，已停止.*），一分钟后接着查/);
   const [retry] = (message.receipt as any).later;
-  assert.equal(JSON.parse(retry.about).execution, 1);
+  const saved = JSON.parse(retry.about);
+  assert.equal(saved.execution, 1);
+  assert.equal(saved.head, code);
+  assert.equal(saved.checkRerun.head, code);
 });
 
 test("a full check still running past the round's half hour comes back in a minute without using up a try", async (t) => {
@@ -698,10 +708,10 @@ appendFileSync(${JSON.stringify(notices)}, input + "\\n");
   );
   const reason = "审查清单已出，待负责人核实处理";
   const waiting = [{ name: "deliver-attended" }];
-  const returned = (pr: object) => {
+  const returned = (pr: object, id: number) => {
     startOver();
     writeFileSync(notices, "");
-    const failed = { sha: code, context: "delivery", state: "failure", description: reason };
+    const failed = { id, sha: code, context: "delivery", state: "failure", description: reason };
     writeFileSync(statuses, JSON.stringify({ ...failed, created_at: "2026-11-12T12:00:00Z" }) + "\n");
     answers({
       "repos/example/app/issues/8": { number: 8, labels: waiting, pull_request: {} },
@@ -711,7 +721,7 @@ appendFileSync(${JSON.stringify(notices)}, input + "\\n");
   };
   const at = (time: string) => t.mock.method(Date, "now", () => Date.parse(time));
 
-  returned({});
+  returned({}, 1);
   at("2026-11-12T12:29:00Z");
   assert.match(await run("example/app", about(8), true, { notifyCommand: notify }), /没事可做/);
   t.mock.restoreAll();
@@ -720,10 +730,7 @@ appendFileSync(${JSON.stringify(notices)}, input + "\\n");
   at("2026-11-12T12:31:00Z");
   assert.match(await run("example/app", about(8), true, { notifyCommand: notify }), /已转告/);
   t.mock.restoreAll();
-  const [sent] = readFileSync(notices, "utf8")
-    .trim()
-    .split("\n")
-    .map((line) => JSON.parse(line));
+  const sent = JSON.parse(readFileSync(notices, "utf8"));
   assert.match(
     sent.text,
     /^example\/app 的「修登录页」被上线流程退回半小时了，交它的 Agent 一直没回来处理，需要你安排人接手。\n/,
@@ -732,13 +739,13 @@ appendFileSync(${JSON.stringify(notices)}, input + "\\n");
   assert.match(readFileSync(calls, "utf8"), /pr edit 8 --repo example\/app --remove-label deliver-attended/);
 
   // Merged but its release failed: still someone's to pick up.
-  returned({ state: "closed", merged_at: "2026-11-12T11:59:00Z" });
+  returned({ state: "closed", merged_at: "2026-11-12T11:59:00Z" }, 2);
   at("2026-11-12T12:31:00Z");
   assert.match(await run("example/app", about(8), true, { notifyCommand: notify }), /已转告/);
   t.mock.restoreAll();
-  assert.equal(readFileSync(notices, "utf8").trim().split("\n").length, 1);
+  assert.notEqual(JSON.parse(readFileSync(notices, "utf8")).key, sent.key);
 
-  returned({ state: "closed" });
+  returned({ state: "closed" }, 3);
   at("2026-11-12T12:31:00Z");
   assert.match(await run("example/app", about(8), true, { notifyCommand: notify }), /没事可做/);
   t.mock.restoreAll();

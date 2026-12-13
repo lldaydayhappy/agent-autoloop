@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { DeliveryIO } from "./delivery.ts";
@@ -31,9 +32,15 @@ export function unattendedFailure(labels: Label[], last: Status | undefined, now
   );
 }
 
-function retryState(timers: Timer[]): RetryState | undefined {
+function retryState(timers: Timer[], askedAt?: number): RetryState | undefined {
   const saved = timers.find((timer) => timer.key === retryKey)?.about;
-  return saved ? JSON.parse(saved) : undefined;
+  if (!saved) return;
+  const previous: RetryState = JSON.parse(saved);
+  if (askedAt !== undefined && (previous.askedAt === undefined || askedAt > previous.askedAt)) {
+    previous.askedAt = askedAt;
+    delete previous.checkRerun;
+  }
+  return previous;
 }
 
 type Kept = Pick<DeliveryIO, "checkRecovery" | "checkRerun" | "askedAt">;
@@ -42,7 +49,7 @@ type Kept = Pick<DeliveryIO, "checkRecovery" | "checkRerun" | "askedAt">;
  * the commit it was on. A round a timer wakes holds only the timer's event, so the ask's time comes from the round before.
  */
 export function resumeHandoff(timers: Timer[], io: Kept) {
-  const previous = retryState(timers);
+  const previous = retryState(timers, io.askedAt);
   const head = previous?.head ?? "";
   if (previous?.askedAt !== undefined) io.askedAt = previous.askedAt;
   if (previous?.checkAfter !== undefined) io.checkRecovery = { head, after: previous.checkAfter };
@@ -51,7 +58,7 @@ export function resumeHandoff(timers: Timer[], io: Kept) {
 }
 
 function carried(timers: Timer[], head: string, kept: Kept = {}) {
-  const previous = retryState(timers);
+  const previous = retryState(timers, kept.askedAt);
   const count: RetryState = previous?.head === head ? previous : { head, github: 0, execution: 0 };
   if (kept.checkRecovery?.head === head) count.checkAfter = kept.checkRecovery.after;
   if (kept.checkRerun?.head === head) count.checkRerun = kept.checkRerun;
@@ -89,11 +96,14 @@ export function runHook(program: string, data: object, timeout: number) {
   execFileSync(executable, [], { input: JSON.stringify(data), stdio: ["pipe", "ignore", "pipe"], timeout });
 }
 
-const matter = (text: string) =>
-  text
+const matter = (text: string) => {
+  const clean = text
     .toLowerCase()
     .replace(/[^a-z0-9._-]/g, "-")
-    .slice(0, 64);
+    .replace(/^[^a-z0-9]+/, "");
+  if (clean.length <= 64) return clean;
+  return `${clean.slice(0, 51)}.${createHash("sha256").update(clean).digest("hex").slice(0, 12)}`;
+};
 
 export function tellReturn(
   program: string,
@@ -101,9 +111,11 @@ export function tellReturn(
   pr: { number: number; title: string },
   head: string,
   reason: string,
+  stamp?: string | number,
 ) {
   const { number, title } = pr;
-  const key = matter(`${repo.split("/")[1]}.${number}.${head.slice(0, 12)}`);
+  const suffix = stamp !== undefined && stamp !== "" ? `.${stamp}` : "";
+  const key = matter(`${repo.replace("/", ".")}.${number}.${head.slice(0, 12)}${suffix}`);
   const url = `https://github.com/${repo}/pull/${number}`;
   const text = [...question({ number, title: "", body: reason, html_url: url }).text].slice(0, 300).join("");
   const lead = `${repo} 的「${title}」被上线流程退回半小时了，交它的 Agent 一直没回来处理，需要你安排人接手。`;
@@ -112,7 +124,7 @@ export function tellReturn(
 
 export function tellQuestion(program: string, repo: string, issue: Parameters<typeof question>[0]) {
   const { text, title } = question(issue);
-  const key = matter(`ask.${repo.split("/")[1]}.${issue.number}`);
+  const key = matter(`ask.${repo.replace("/", ".")}.${issue.number}`);
   const body = text === issue.html_url ? "" : `${[...text].slice(0, 600).join("")}\n`;
   runHook(program, { key, text: `云端有件事需要你决定。\n${title}\n${body}${issue.html_url}` }, 60_000);
 }

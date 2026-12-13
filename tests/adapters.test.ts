@@ -20,13 +20,15 @@
 // missing for a moment, as while an update reinstalls it, stays missing until the worker restarts, and keeps handing out
 // a path it found after an update deleted that program. The Codex the desktop app installs is missed once an update
 // leaves PATH naming the folder it deleted, and a lookup that runs while that update empties the folder throws the
-// lookup out instead of skipping the folder. A program a terminal finds only because ~/.zshrc or ~/.bashrc puts its
-// folder on PATH is missing for a worker launchd or systemd started.
+// lookup out instead of skipping the folder. An app that runs codex from inside its Microsoft Store package stops
+// copying it out, so the last copy it left behind is started as the newest: a codex a month old that doesn't know the
+// model the machine's config names. A program a terminal finds only because ~/.zshrc or ~/.bashrc puts its folder on
+// PATH is missing for a worker launchd or systemd started.
 // Claude at its usage limit doesn't say when it resets, so the hub keeps handing it rounds that fail within seconds.
 // Codex at its usage limit says when it resets only in words, so the hub retries it for days and then gives the work up.
 import assert from "node:assert/strict";
-import { mkdirSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { setup } from "./helpers.ts";
 import { readMessage, resultFrom } from "../worker/contract.ts";
@@ -408,6 +410,29 @@ test("Codex: at its usage limit it says when that resets", () => {
   assert.equal(said.limitedUntil, undefined, "what the agent wrote is not Codex saying it");
 });
 
+test("Codex: the plans whose limit says Try again at are read too, and a time already gone by stays gone by", (t) => {
+  // Enterprise and Edu, and a plan Codex doesn't know, start the sentence there instead of after "or" (codex-rs
+  // protocol/src/error.rs, retry_suffix). Codex gives only the time when the reset falls on its own today, so a time
+  // already past when the worker reads it, as after the Mac slept through it, is a limit that is over, not tomorrow's.
+  t.mock.timers.enable({ apis: ["Date"], now: new Date(2026, 11, 13, 14, 0) });
+  const until = (when: string) => {
+    const message = `You’ve hit your usage limit. Try again ${when}`;
+    const events = [
+      { type: "thread.started", thread_id: "t" },
+      { type: "turn.failed", error: { message } },
+    ];
+    return codex.read(events.map((event) => JSON.stringify(event)).join("\n"), 1, "").limitedUntil;
+  };
+  assert.equal(until("at Dec 14th, 2026 1:26 AM."), new Date(2026, 11, 14, 1, 26).toISOString());
+  assert.equal(until("at 3:05 PM."), new Date(2026, 11, 13, 15, 5).toISOString());
+  assert.equal(
+    until("at 1:26 PM."),
+    new Date(2026, 11, 13, 13, 26).toISOString(),
+    "past: the hub tries again as usual",
+  );
+  assert.equal(until("later."), new Date(2026, 11, 13, 15, 0).toISOString(), "no time given: an hour");
+});
+
 test("Codex: a turn that got going says so, however it ended; one that never did doesn't", () => {
   const lines = (...events: object[]) => events.map((event) => JSON.stringify(event)).join("\n");
   const thread = { type: "thread.started", thread_id: "t" };
@@ -522,6 +547,48 @@ test("a program the app moved is found where it keeps it now, newest first", () 
       [join(today, "codex.exe"), join(yesterday, "codex.exe")],
       "the newest folder the app kept a codex.exe in comes first",
     );
+  } finally {
+    if (usual === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = usual;
+  }
+});
+
+test("a codex the app runs from its package comes before the copies it stopped refreshing", () => {
+  const local = setup("adapters-codex-package");
+  const copied = join(local, "OpenAI", "Codex", "bin", "5b4923dff14fbe66", "codex.exe");
+  // The package sits in a folder this account can't list, named for a version that changes with every update. Here it
+  // is a folder beside the rest only so the test can make it; nothing but the links below says where it is.
+  const resources = join(local, "elsewhere", "OpenAI.Codex_26.1209.2770.0_x64__2p2nqsd0c76g0", "app", "resources");
+  const packaged = join(resources, "codex.exe");
+  // What Windows keeps for the package under the account's own folder: one link per command the package declares, each
+  // naming a program inside it, and none of them codex.exe.
+  const aliases = join(local, "Microsoft", "WindowsApps", "OpenAI.Codex_2p2nqsd0c76g0");
+  for (const folder of [dirname(copied), resources, join(resources, "plugins", "chrome"), aliases])
+    mkdirSync(folder, { recursive: true });
+  for (const program of [copied, packaged]) writeFileSync(program, "");
+  symlinkSync(join(resources, "codex-command-runner.exe"), join(aliases, "codex-core-command-runner.exe"));
+  symlinkSync(
+    join(resources, "plugins", "chrome", "extension-host.exe"),
+    join(aliases, "codex-chrome-native-host.exe"),
+  );
+  // Not every name there is a link, and a link doesn't have to lead into the package: neither is where codex is.
+  writeFileSync(join(aliases, "desktop.ini"), "");
+  symlinkSync(join(local, "elsewhere", "other.exe"), join(aliases, "other.exe"));
+  const stamp = (file: string, time: string) => utimesSync(file, new Date(time), new Date(time));
+  stamp(copied, "2026-11-10T00:36:00Z");
+  stamp(packaged, "2026-12-11T20:01:00Z");
+  const usual = process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA = local;
+  try {
+    assert.deepEqual(
+      inTheApp().slice(0, 2),
+      [packaged, copied],
+      "the app's own codex is newer than the last copy it left behind, and is named once",
+    );
+    // An app that still copies codex out leaves a copy no older than its own, and that copy is the one known to start
+    // from outside the package.
+    stamp(copied, "2026-12-11T20:01:00Z");
+    assert.deepEqual(inTheApp().slice(0, 2), [copied, packaged], "a copy as new as the app's own stays first");
   } finally {
     if (usual === undefined) delete process.env.LOCALAPPDATA;
     else process.env.LOCALAPPDATA = usual;

@@ -5,7 +5,14 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { tellQuestion, tellReturn, unattendedFailure, retryHandoff, waitHandoff } from "../plugins/delivery/handoff.ts";
+import {
+  resumeHandoff,
+  tellQuestion,
+  tellReturn,
+  unattendedFailure,
+  retryHandoff,
+  waitHandoff,
+} from "../plugins/delivery/handoff.ts";
 
 const head = "a".repeat(40);
 const now = Date.parse("2026-10-30T12:00:00Z");
@@ -31,6 +38,16 @@ test("the retry receipt keeps a check restart and re-run across errors and drops
   assert.deepEqual(JSON.parse(waitHandoff([second], head, now, kept).about), JSON.parse(second.about));
   const changed = retryHandoff([second], "b".repeat(40), false, now, true, kept)!;
   assert.deepEqual(JSON.parse(changed.about), { head: "b".repeat(40), github: 0, execution: 1 });
+});
+
+test("a fresh handoff keeps its own re-run even if GitHub fails before the first check", () => {
+  const old = waitHandoff([], head, now, { askedAt: 5, checkRerun: { head, began: 5, run: 7, attempt: 1 } });
+  const io = { askedAt: now };
+  resumeHandoff([old], io);
+  const retry = retryHandoff([old], head, true, now, true, io)!;
+  const next = {};
+  resumeHandoff([retry], next);
+  assert.deepEqual(next, { askedAt: now });
 });
 
 test("a return waiting for its agent is eligible for notice only after half an hour and without a fresh handoff", () => {

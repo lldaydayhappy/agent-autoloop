@@ -30,6 +30,12 @@ export function limitOf(view: View, agent: string, now: number): Row | null {
   return row && Date.parse(row.until) > now ? row : null;
 }
 
+export function takerOf(view: View, rule: Rule, run: Row, now: number, rules = configuration(view)): string | null {
+  const free = lineupOf(rules, rule.to).filter((agent) => !limitOf(view, agent, now));
+  if ((run.session ?? run.resume) && free.includes(run.agent)) return run.agent;
+  return free[0] ?? (run.manual ? rule.to : null);
+}
+
 export const workerOf = (view: View, run: Row) => configuration(view, run.rules_version).agents[run.agent]?.worker;
 export function agentsOf(view: View, worker: string) {
   const agents = Object.entries(configuration(view).agents);
@@ -43,8 +49,16 @@ export const workers = (view: View) =>
 
 /** What a worker's agents have on: runs in hand and runs ready to be claimed. */
 export function waitingOn(view: View, worker: string, now: number) {
+  const rules = configuration(view);
+  const readyFor = (run: Row) => {
+    if (Date.parse(run.not_before) > now) return null;
+    const rule = rules && ruleOf(rules, run.rule);
+    if (!rule || pauseOf(view, rule, now)) return null;
+    const agent = takerOf(view, rule, run, now, rules);
+    return agent ? rules.agents[agent]?.worker : null;
+  };
   return rows(view, "runs", { state: ["queued", "claimed"] }).filter(
-    (run) => workerOf(view, run) === worker && (run.state === "claimed" || Date.parse(run.not_before) <= now),
+    (run) => (run.state === "claimed" ? workerOf(view, run) : readyFor(run)) === worker,
   );
 }
 

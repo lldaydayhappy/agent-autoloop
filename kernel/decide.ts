@@ -18,6 +18,7 @@ import {
   pauseOf,
   routingOf,
   sourceOf,
+  takerOf,
   waitingOn,
   workerOf,
   workers,
@@ -112,31 +113,50 @@ function add(draft: Draft, table: Table, fields: Row) {
 }
 
 const ruleNamed = (draft: Draft, name: string) => ruleOf(draft.rules, name);
-/**
- * Who takes a round now: the rule's agent or, while that one is held at its usage limit, the first free one down its line
- * of fallbacks. A round going on in a session stays with the agent that has the session while that one is free. With all
- * of them held, only a round the owner asked for goes, to the rule's own agent, to try it.
- */
-function takerOf(draft: Draft, rule: Rule, run: Row, rules = draft.rules): string | null {
-  const free = lineupOf(rules, rule.to).filter((agent) => !limitOf(draft.view, agent, draft.now));
-  if ((run.session ?? run.resume) && free.includes(run.agent)) return run.agent;
-  return free[0] ?? (run.manual ? rule.to : null);
-}
+const takerFor = (draft: Draft, rule: Rule, run: Row, rules = draft.rules) =>
+  takerOf(draft.view, rule, run, draft.now, rules);
 /** A round that goes on in a session another round left, with the agent that has it, if the rule may still use that one. */
 const carried = (draft: Draft, rule: Rule, row: Row) =>
   row.session && lineupOf(draft.rules, rule.to).includes(row.agent) ? { agent: row.agent, session: row.session } : null;
+
+function wokenSession(draft: Draft, run: Row, agent: string): string | null {
+  const eventIds = eventsOf(draft.view, run.id).map((event) => event.id);
+  if (!eventIds.length) return null;
+  const thread = { rule: run.rule, lane: run.lane };
+  const byEvent = new Map<number, Row>();
+  for (const card of rows(draft.view, "cards", { ...thread, answer_event: eventIds }))
+    byEvent.set(card.answer_event, card);
+  for (const timer of rows(draft.view, "timers", { ...thread, event_id: eventIds })) byEvent.set(timer.event_id, timer);
+  for (const eventId of eventIds.reverse()) {
+    const woken = byEvent.get(eventId);
+    if (woken?.agent === agent && woken.session) return woken.session;
+  }
+  return null;
+}
+
 function assignQueued(draft: Draft, run: Row) {
   const config = draft.view.get("config", "rules")!;
   const rules = config.value as Rules;
   const rule = ruleOf(rules, run.rule);
   if (!rule) return;
-  // Under new rules the draft's own are still the old ones.
-  const agent = takerOf(draft, rule, run, rules) ?? rule.to;
-  // Put off to the reset of the agent it had: going to one that is free, it doesn't wait for that.
+  const lineup = lineupOf(rules, rule.to);
+  const taker = takerFor(draft, rule, run, rules);
+  const agent = taker ?? (lineup.includes(run.agent) ? run.agent : rule.to);
   const held = limitOf(draft.view, run.agent, draft.now);
-  const parked = held && run.not_before === held.until && !limitOf(draft.view, agent, draft.now);
-  const moved = agent === run.agent ? {} : { ...nulls("session", "resume"), ...(parked && { not_before: draft.at }) };
-  put(draft, "runs", run.id, { agent, grp: rule.group, rules_version: config.version, ...moved });
+  const waitingForReset = Boolean(run.parked || (run.parked === undefined && held && run.not_before === held.until));
+  const free = taker !== null && !limitOf(draft.view, taker, draft.now);
+  const earliest =
+    !free && waitingForReset && lineup.length
+      ? Math.min(...lineup.map((id) => Date.parse(limitOf(draft.view, id, draft.now)!.until)))
+      : Infinity;
+  const release =
+    free && waitingForReset
+      ? { not_before: draft.at, ...(run.parked && { parked: null }) }
+      : earliest < Date.parse(run.not_before)
+        ? { not_before: iso(earliest) }
+        : {};
+  const moved = agent === run.agent ? {} : { session: null, resume: wokenSession(draft, run, agent) };
+  put(draft, "runs", run.id, { agent, grp: rule.group, rules_version: config.version, ...moved, ...release });
 }
 const threadOf = (run: Row) => ({ rule: run.rule, lane: run.lane, grp: run.grp });
 
@@ -352,7 +372,7 @@ function claimNext(draft: Draft, worker: string, claim: string) {
     // What was queued before a pause, or an answer that came in during one, waits for the resume.
     if (!rule || pauseOf(draft.view, rule, draft.now)) return false;
     // An agent out of quota fails each round within seconds: its work goes to a fallback, or waits.
-    const agent = takerOf(draft, rule, run);
+    const agent = takerFor(draft, rule, run);
     if (!agent || !agents.includes(agent)) return false;
     const agentLimit = draft.rules.agents[agent].maxActive;
     return (
@@ -373,7 +393,15 @@ function claimNext(draft: Draft, worker: string, claim: string) {
   }
   const since = held ? { claimed_at: run.claimed_at, link: run.link } : { claimed_at: draft.at, link: null };
   const rules_version = held ? run.rules_version : draft.view.get("config", "rules")!.version;
-  const claiming = { state: "claimed", claim, issued: draft.seq, seen_at: draft.at, rules_version, ...since };
+  const claiming = {
+    state: "claimed",
+    claim,
+    issued: draft.seq,
+    seen_at: draft.at,
+    rules_version,
+    ...(run.parked && { parked: null }),
+    ...since,
+  };
   put(draft, "runs", run.id, { ...claiming, ...nulls("last_issued", "last_result", "last_answer") });
   return jobOf(draft.view, draft.view.get("runs", run.id)!, draft.env);
 }
@@ -432,7 +460,7 @@ function retryLater(draft: Draft, run: Row, result: Result) {
   const rule = ruleNamed(draft, run.rule);
   // A limit says nothing about the work: a fallback that's free takes it at once. It still counts: the next go's number is
   // the count, and a worker given a number it has run before reads that go's exit and output as the new one's.
-  const handedOn = !!limitedUntil && !!rule && (takerOf(draft, rule, run) ?? run.agent) !== run.agent;
+  const handedOn = !!limitedUntil && !!rule && (takerFor(draft, rule, run) ?? run.agent) !== run.agent;
   const attempts = run.attempts + 1;
   // With every agent in line held, the first one back takes it.
   const holds = rule ? lineupOf(draft.rules, rule.to).map((agent) => limitOf(draft.view, agent, draft.now)) : [];
@@ -460,7 +488,8 @@ function retryLater(draft: Draft, run: Row, result: Result) {
     stopRun(draft, run, "stopped", summary, words);
     return rejected;
   }
-  put(draft, "runs", id, { state: "queued", not_before: iso(notBefore), ...failure });
+  const parked = limitedUntil && !handedOn ? { parked: 1 } : run.parked ? { parked: null } : {};
+  put(draft, "runs", id, { state: "queued", not_before: iso(notBefore), ...parked, ...failure });
   const waiting = rows(draft.view, "runs", { rule: run.rule, lane: run.lane, state: "queued" });
   // As kept by finish: the session can come in only with the result, after the row given here was read.
   const own = draft.view.get("runs", id)!.session;
@@ -616,11 +645,17 @@ function finish(draft: Draft, id: number, token: string, given: unknown) {
     // Only the owner's round is handed out while an agent is held: getting through says it works again.
     const held = limitOf(draft.view, run.agent, draft.now);
     if (held && run.claimed_at >= held.since) {
-      // The rounds that hit the limit were put off to the reset: they go now with the rest.
-      for (const waiting of rows(draft.view, "runs", { state: "queued", agent: run.agent })) {
-        if (waiting.not_before === held.until) put(draft, "runs", waiting.id, { not_before: draft.at });
-      }
       lift(draft, run.agent, "提前恢复了");
+      for (const waiting of rows(draft.view, "runs", { state: "queued" })) {
+        const waitingRule = ruleNamed(draft, waiting.rule);
+        if (!waitingRule || !lineupOf(draft.rules, waitingRule.to).includes(run.agent)) continue;
+        const legacyParked =
+          waiting.parked === undefined && waiting.agent === run.agent && waiting.not_before === held.until;
+        if (legacyParked) put(draft, "runs", waiting.id, { not_before: draft.at });
+        if (waiting.parked || legacyParked || takerFor(draft, waitingRule, waiting) !== waiting.agent) {
+          assignQueued(draft, draft.view.get("runs", waiting.id)!);
+        }
+      }
     }
   }
   put(draft, "runs", id, { last_answer: JSON.stringify(rejected) });
@@ -843,7 +878,8 @@ const CONTROL = {
     const eventId = recordEvent(draft, source, event, [name]);
     const run = enqueue(draft, rule, eventId, rule.parallel ? subject : "");
     // Waiting out a retry's backoff wouldn't be now: the owner asking is the go-ahead.
-    put(draft, "runs", run, { manual: 1, not_before: draft.at });
+    const current = draft.view.get("runs", run)!;
+    put(draft, "runs", run, { manual: 1, not_before: draft.at, ...(current.parked && { parked: null }) });
     return { event: eventId, run };
   },
 };

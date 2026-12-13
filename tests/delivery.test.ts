@@ -1036,6 +1036,18 @@ test("a check that fails during this handoff is not run again", async () => {
   assert.deepEqual(seen.reruns, []);
   assert.equal(state.merges, 0);
 });
+test("syncing main keeps the start of the handoff even if the new check has already failed", async () => {
+  const { io, state } = fixture();
+  syncing(io, state);
+  state.pr.head.sha = "behind";
+  io.checkRerun = { head: "behind", began: 800_000, run: 1, attempt: 1 };
+  const seen = failedBefore(io, 900_000);
+  seen.check.head_sha = "synced-main";
+  seen.refuse = new Error("HTTP 403");
+  await assert.rejects(() => deliver("example/app", 1, io), /完整检查没有通过/);
+  assert.deepEqual(seen.reruns, []);
+  assert.deepEqual(io.checkRerun, { head: "synced-main", began: 800_000 });
+});
 test("a handoff that goes on in a later round keeps its beginning and its one re-run", async () => {
   // The round waiting on a long check ends and the next takes over: a failure in between happened during this handoff.
   const during = fixture();
