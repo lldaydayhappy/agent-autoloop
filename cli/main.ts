@@ -350,12 +350,14 @@ async function agentsToUse(named: Flags, worker: string) {
     if (!words?.length) return fail(`--command 里有没配对的引号：${command}`);
     // Found now, or every run of every rule fails later with the install long said to be done.
     const [first] = words;
-    const there = /[\\/]/.test(first)
-      ? existsSync(path.resolve(first))
+    const pathLike = /[\\/]/.test(first);
+    const program = pathLike ? path.resolve(first) : first;
+    const there = pathLike
+      ? existsSync(program)
       : // Where the rule will look, not where a built-in Agent may also look: a rule's command runs in a login shell.
         /^[\w.+@-]+$/.test(first) && Boolean(onPath(first));
     if (!there) return fail(`找不到 ${first}：先装好它，或者在 --command 里写它的完整路径。`);
-    agents.agent = { name: "Agent", worker, use: "command", command: words };
+    agents.agent = { name: "Agent", worker, use: "command", command: [program, ...words.slice(1)] };
     return agents;
   }
   const wanted = text(named.agent);
