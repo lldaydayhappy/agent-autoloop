@@ -104,7 +104,8 @@ export function formatWhy(id: number, facts: Fact[]) {
         add(fact.at, row ? `安排复查：${row.about}；时间 ${time(row.at)}` : `取消复查：${before?.key ?? key}`);
       }
       if (receipt && table === "events" && row && !before && !events.has(row.id)) {
-        add(fact.at, `发出事件：${eventText(row)}`);
+        const stopped = row.blocked === "hops" ? `；超过 ${row.blocked_limit} 层，没有派发` : "";
+        add(fact.at, `发出事件：${eventText(row)}${stopped}`);
       }
       if (row) previous.set(changed, row);
       else previous.delete(changed);

@@ -66,6 +66,7 @@ test("status counts today's completions at local midnight, including runs with m
     view: () => {
       throw new Error("unexpected card");
     },
+    blocked: () => [],
     unrouted: () => [],
   });
   assert.deepEqual(state.totals, {

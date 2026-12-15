@@ -42,6 +42,7 @@ const RESTORE_BATCH = 32;
 const TIDY_EVERY = 60 * 60_000;
 const WAIT = 50;
 const PAUSE = 30_000;
+const WINDOWS_VERIFY_EVERY = 30_000;
 const UNREACHABLE = 10 * 60_000;
 const TELL_TRIES = 5;
 /** Enough of a long output to find what's at either end of it, while it runs. */
@@ -80,6 +81,7 @@ export type WorkerOptions = {
   unreachable?: string[];
   wait?: number;
   now?: () => number;
+  inspectProcess?: typeof processCommand;
 };
 
 const entryFile = (dir: string) => path.join(dir, "entry.json");
@@ -116,17 +118,15 @@ const files = (entry: Entry) => ({
 const quoted = (word: string) => `'${word.replaceAll("'", `'\\''`)}'`;
 const marker = (entry: Entry) => `agent-autoloop-run:${entry.run}:${entry.attempt}:${entry.turn}`;
 
-/** Whether the run's process is still going: false when it is gone, null when we could not look. */
-async function alive(entry: Entry): Promise<boolean | null> {
-  if (!entry.pid) return false;
+/** Whether a PID exists, without starting another process. */
+function pidAliveFast(pid: number): boolean | null {
   try {
-    const command = await processCommand(entry.pid);
-    return command.includes(marker(entry));
+    process.kill(pid, 0);
+    return true;
   } catch (error) {
-    // A process that is gone makes ps exit with status 1; anything else (EPERM, EACCES, a spawn
-    // failure) means we could not look, which is not the same as it being gone.
-    const status = (error as { code?: unknown }).code;
-    if (process.platform !== "win32" && status === 1) return false;
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ESRCH") return false;
+    if (code === "EPERM") return true;
     return null;
   }
 }
@@ -142,7 +142,6 @@ function signal(entry: Entry, name: NodeJS.Signals, child?: ChildProcess) {
 async function groupAlive(entry: Entry): Promise<boolean | null> {
   // The wrapper can die before a child; zombies have already stopped and only their parent can reap them.
   if (!entry.pid) return false;
-  if (process.platform === "win32") return alive(entry);
   try {
     return execFileSync("ps", ["-ax", "-o", "pgid=", "-o", "stat="], { encoding: "utf8" })
       .trim()
@@ -187,6 +186,7 @@ export function createWorker({
   unreachable,
   wait = WAIT,
   now = Date.now,
+  inspectProcess = processCommand,
 }: WorkerOptions) {
   let claim = randomUUID();
   let unreachableSince: number | null = null;
@@ -199,10 +199,51 @@ export function createWorker({
   let cleaning: Promise<void> | undefined;
   const active = new Map<string, Entry>();
   const supervisors = new Map<string, ChildProcess>();
+  const verified = new Map<string, { pid: number; marker: string; at: number }>();
   const supervisor = (entry: Entry) => {
     const child = supervisors.get(entry.dir);
     return child?.pid === entry.pid ? child : undefined;
   };
+
+  /** Whether the run's process is still going: false when it is gone, null when we could not look. */
+  async function alive(entry: Entry, beforeSignal = false): Promise<boolean | null> {
+    if (!entry.pid) return false;
+    const mark = marker(entry);
+    const windows = process.platform === "win32";
+    if (windows) {
+      // A supervisor started here already has a process handle and an exit watcher.
+      const child = supervisor(entry);
+      if (child) return child.exitCode === null && child.signalCode === null;
+      const exists = pidAliveFast(entry.pid);
+      const previous = verified.get(entry.dir);
+      const moment = now();
+      if (
+        !beforeSignal &&
+        exists === true &&
+        previous?.pid === entry.pid &&
+        previous.marker === mark &&
+        moment >= previous.at &&
+        moment - previous.at < WINDOWS_VERIFY_EVERY
+      ) {
+        return true;
+      }
+      verified.delete(entry.dir);
+      if (exists === false) return false;
+    }
+    try {
+      const command = await inspectProcess(entry.pid);
+      if (!windows) return command.includes(mark);
+      // The Windows supervisor gets the marker as its last argument. Match the whole argument.
+      const line = command.trimEnd();
+      if (!line.endsWith(` ${mark}`) && !line.endsWith(` "${mark}"`)) return false;
+      verified.set(entry.dir, { pid: entry.pid, marker: mark, at: now() });
+      return true;
+    } catch (error) {
+      // A process that is gone makes ps exit with status 1; other failures mean we could not look.
+      if (!windows && (error as { code?: unknown }).code === 1) return false;
+      return null;
+    }
+  }
   const unreadable = new Set<string>();
   const said = new Set<string>();
   /** Trouble that lasts comes round every second, and once in the log will do. */
@@ -249,6 +290,7 @@ export function createWorker({
   async function restore() {
     const dirs = await folders();
     active.clear();
+    verified.clear();
     unreadable.clear();
     // Bound disk concurrency so recovery leaves the hub free to serve requests.
     for (let offset = 0; offset < dirs.length; offset += RESTORE_BATCH) {
@@ -266,6 +308,7 @@ export function createWorker({
   /** Starts a turn of the agent: a process that outlives this one, leaving its output and exit code in files. */
   function launch(entry: Entry, adapter: Adapter, prompt: string) {
     supervisors.delete(entry.dir);
+    verified.delete(entry.dir);
     entry.turn += 1;
     entry.launchedAt = now();
     entry.usageBaseline = entry.resume ? loadUsage(entry.job.agent.use, entry.resume) : undefined;
@@ -513,8 +556,8 @@ export function createWorker({
     const exitCode = () => (existsSync(exit) ? Number(readFileSync(exit, "utf8").trim()) : null);
     const child = supervisor(entry);
     if (entry.stopping !== undefined) {
-      const going = await groupAlive(entry);
       const overdue = now() - entry.stopping > STOP_GRACE;
+      const going = process.platform === "win32" ? await alive(entry, overdue) : await groupAlive(entry);
       if (going === true) {
         if (overdue) signal(entry, "SIGKILL", child);
         return;
@@ -536,8 +579,7 @@ export function createWorker({
     }
     if (existsSync(exit)) return conclude(entry, adapter, exitCode());
     // The shell can publish its exit between the first file check and ps returning.
-    // A Windows supervisor started here already has a process handle and an exit watcher.
-    const looking = child ? child.exitCode === null && child.signalCode === null : await alive(entry);
+    const looking = await alive(entry);
     if (looking === false) return conclude(entry, adapter, exitCode());
     // Unable to look, the run counts as still going, so its timeout and its finished turn still end it.
     if (looking === null && !blind) log(`couldn't inspect processes; runs count as going until they end or time out`);
@@ -578,7 +620,7 @@ export function createWorker({
     entry.why = why;
     save(entry);
     const child = supervisor(entry);
-    if (child || process.platform !== "win32" || (await alive(entry)) === true) signal(entry, "SIGTERM", child);
+    if (child || process.platform !== "win32" || (await alive(entry, true)) === true) signal(entry, "SIGTERM", child);
     log(`run ${entry.run}: stopping (${why})`);
   }
 
@@ -602,6 +644,7 @@ export function createWorker({
     }
     active.delete(entry.dir);
     supervisors.delete(entry.dir);
+    verified.delete(entry.dir);
   }
 
   /** Nothing else can tell the owner when the hub is what's gone. */

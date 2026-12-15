@@ -322,6 +322,22 @@ export function render(state: any, { color, columns }: { color: boolean; columns
     say(`  ${pad(line.name, ruleRoom)}  ${pad(line.every, everyRoom)}  ${dim("下次")} ${when(line.next)}${dim(where)}`);
   }
 
+  const blocked = (state.blocked ?? []).slice(0, 5);
+  if (blocked.length) section(heading(`超过 ${blocked[0].blockedLimit} 层没有派发的事件`));
+  for (const event of blocked) {
+    const origin = event.originRun
+      ? `（第 ${event.originRun} 轮发出，第 ${event.hops} 层）`
+      : `（第 ${event.hops} 层）`;
+    const words = `${sourceName(event.source)} ${event.type} ${event.subject}${origin}`;
+    for (const line of wrap(`${words}${event.summary ? `：${event.summary}` : ""}`, room - 2, 2))
+      say(`  ${yellow(line)}`);
+    // No ready command: a rule takes an event by its source, whose key only that source holds, and a command line can't
+    // carry the event's detail. The owner sends it again from there, or looks at the round that sent it.
+    const from = event.originRun ? `；发出它的那一轮：agent-autoloop why ${event.originRun}` : "";
+    for (const line of wrap(`要续上，由「${sourceName(event.source)}」来源从 0 层重新发出它${from}`, room - 6))
+      say(dim(`      ${line}`));
+  }
+
   const unrouted = state.unrouted.slice(0, 5);
   if (unrouted.length) section(heading("没有规则接的事件"));
   for (const event of unrouted) {

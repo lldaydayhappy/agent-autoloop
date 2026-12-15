@@ -68,6 +68,17 @@ const state = {
     },
   ],
   runs: [run(3, "claimed", "早报"), run(2, "done", "早报", { summary: "好了" })],
+  blocked: [
+    {
+      source: "app",
+      type: "task.review",
+      subject: "#next",
+      summary: "复查下一张",
+      hops: 9,
+      blockedLimit: 8,
+      originRun: 115,
+    },
+  ],
   unrouted: [{ source: "app", type: "x.new", subject: "#1", summary: "" }],
 };
 
@@ -98,7 +109,16 @@ test("Chinese, Japanese and Korean characters take two columns, and columns line
 
 test("what waits for the owner comes first, then what's going on, then what only reports", () => {
   const text = render(state, { color: false, columns: 100 });
-  const order = ["在线", "等你 1", "正在做", "最近几轮", "最近的卡片", "定时", "没有规则接的事件"];
+  const order = [
+    "在线",
+    "等你 1",
+    "正在做",
+    "最近几轮",
+    "最近的卡片",
+    "定时",
+    "超过 8 层没有派发的事件",
+    "没有规则接的事件",
+  ];
   const at = order.map((heading) => text.split("\n").indexOf(heading));
   assert.ok(
     at.every((index) => index > 0),
@@ -115,6 +135,17 @@ test("what waits for the owner comes first, then what's going on, then what only
   assert.doesNotMatch(text, /第二段/);
   assert.match(text, /https:\/\/example\.com\/x/);
   assert.doesNotMatch(text, /\]\(/, "a link shows as its words and its address, not markdown");
+});
+
+test("a hop-blocked event is separate from unrouted work and says how to continue it", () => {
+  const text = render(state, { color: false, columns: 100 });
+  const section = text.slice(text.indexOf("超过 8 层没有派发的事件"), text.indexOf("没有规则接的事件"));
+  assert.match(section, /第 115 轮发出/);
+  assert.match(section, /task\.review #next/);
+  assert.match(section, /^ +要续上，由「应用」来源从 0 层重新发出它；发出它的那一轮：agent-autoloop why 115$/m);
+  // A rule takes an event by its source, whose key only that source holds: no command here would reach the rules meant
+  // for it, and `key new` would replace that source's key.
+  assert.doesNotMatch(section, /agent-autoloop (emit|key)/);
 });
 
 test("a stopped run says how many of its events will never be dispatched again, and how to start them over", () => {

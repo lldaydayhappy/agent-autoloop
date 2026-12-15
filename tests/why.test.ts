@@ -111,6 +111,19 @@ test("why prints the real event, rules version, worker, session, receipt, answer
   assert.ok(!output.includes("https://example.com/sessions/pending"));
   assert.deepEqual(JSON.parse(await cli("why", String(job.run), "--json")), hub.why(job.run));
 });
+test("why marks an emitted event that the hop circuit breaker recorded without dispatching", async () => {
+  const at = Date.parse("2026-11-03T01:00:00Z");
+  hub.ingest("shop", { id: "deep-order", type: "order.created", subject: "deep-order", hops: 8 }, at);
+  const job = hub.claimNext("mac-mini", "deep", at + 1000)!;
+  hub.finish(
+    job.run,
+    job.token,
+    { outcome: "done", summary: "交下一步", events: [{ id: "deep-next", type: "order.done", subject: "deep-next" }] },
+    at + 2000,
+  );
+  const output = await cli("why", String(job.run));
+  assert.match(output, /发出事件：.*order\.done.*deep-next.*超过 8 层，没有派发/);
+});
 test("why retains failed attempts and uses each attempt's rules version without printing the rules", async () => {
   hub.ingest("shop", { id: "retry", type: "order.created", subject: "retry" }, start + 10000);
   const first = hub.claimNext("mac-mini", "retry-1", start + 11000)!;

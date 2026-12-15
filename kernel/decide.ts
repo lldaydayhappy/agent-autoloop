@@ -258,6 +258,7 @@ function recordEvent(
   routed: string[],
   paused: string[] = [],
   sent = false,
+  originRun: number | null = null,
 ): number {
   let key = event.id;
   for (let suffix = 1; rows(draft.view, "events", { source, key }).length; suffix++) {
@@ -273,6 +274,7 @@ function recordEvent(
     link: event.link ?? "",
     hops: event.hops ?? 0,
     routed: JSON.stringify(routed),
+    ...(event.hops > MAX_HOPS ? { blocked: "hops", blocked_limit: MAX_HOPS, origin_run: originRun } : {}),
     // Only where a pause held it back, so the owner's list of what was skipped reads an index of those alone.
     ...(paused.length && { paused: JSON.stringify(paused) }),
     // Through the source's own door: only these are its to read back (`eventOutcome`), not what the hub made in its name.
@@ -281,7 +283,7 @@ function recordEvent(
   }).id;
 }
 
-function ingest(draft: Draft, source: string, given: unknown, sent = false) {
+function ingest(draft: Draft, source: string, given: unknown, sent = false, originRun: number | null = null) {
   const event = parseEvent(given);
   const existing = rows(draft.view, "events", { source, key: event.id })[0];
   if (existing) {
@@ -302,9 +304,12 @@ function ingest(draft: Draft, source: string, given: unknown, sent = false) {
     matched.map((rule) => rule.name),
     paused,
     sent,
+    originRun,
   );
   if (tooDeep) {
-    const words = `同一条处理链已超过 ${MAX_HOPS} 层，后续事件已记录，没有继续派发。`;
+    const what = `${event.type}${event.subject ? ` ${event.subject}` : ""}`;
+    const from = originRun === null ? "" : `第 ${originRun} 轮发出的 `;
+    const words = `${from}${what} 是第 ${event.hops} 层，已记录，没有派发。`;
     notify(draft, `hops:${source}:${event.id}`, "事件循环已停止", words, { once: true });
   }
   for (const rule of taking) enqueue(draft, rule, id, rule.parallel ? event.subject : "");
@@ -596,7 +601,7 @@ function applyReceipt(draft: Draft, run: Row, result: Result) {
   const emitted: number[] = [];
   for (const event of result.events ?? []) {
     if (rule?.emits && typeMatches(rule.emits.types, event.type)) {
-      const sent = ingest(draft, rule.emits.source, { ...event, hops: hopsOf(draft, run) + 1 });
+      const sent = ingest(draft, rule.emits.source, { ...event, hops: hopsOf(draft, run) + 1 }, false, run.id);
       // A number already taken is an earlier event's, perhaps another source's: what it says isn't what this receipt sent.
       // Sending the same thing again under its fixed number is how sources stay idempotent, so only a clash is told.
       if (!sent.duplicate) emitted.push(sent.event);
@@ -956,7 +961,7 @@ const HANDLERS: Record<string, (draft: Draft, ...args: any[]) => unknown> = {
   started(draft, id, token, given) {
     const { session, link } = given ?? {};
     for (const [field, value] of Object.entries({ session, link })) {
-      if (value !== undefined && (typeof value !== "string" || value.length > 500)) {
+      if (value !== undefined && (typeof value !== "string" || [...value].length > 500)) {
         throw new InputError(`${field} 要是 500 字以内的文字`);
       }
     }

@@ -25,15 +25,16 @@ const now = Date.parse("2026-11-03T02:00:00Z"); // 10:00 in Asia/Shanghai
 const ended = (at: string, usage: object | null) => ({ claimedAt: at, finishedAt: at, usage });
 
 function spendLine(
-  runs: { claimedAt: string | null; finishedAt: string | null; usage: object | null }[],
+  runs: { claimedAt: string | null; finishedAt: string | null; usage: object | null; attempts?: number }[],
   now: number,
   timezone: string,
 ) {
   const db = new DatabaseSync(":memory:");
   try {
-    db.exec("CREATE TABLE runs (claimed_at TEXT, finished_at TEXT, usage TEXT)");
-    const insert = db.prepare("INSERT INTO runs VALUES (?, ?, ?)");
-    for (const run of runs) insert.run(run.claimedAt, run.finishedAt, run.usage && JSON.stringify(run.usage));
+    db.exec("CREATE TABLE runs (claimed_at TEXT, finished_at TEXT, usage TEXT, attempts INTEGER)");
+    const insert = db.prepare("INSERT INTO runs VALUES (?, ?, ?, ?)");
+    for (const run of runs)
+      insert.run(run.claimedAt, run.finishedAt, run.usage && JSON.stringify(run.usage), run.attempts ?? 0);
     return spendLines(
       spendingOf(<T>(sql: string, args: SQLInputValue[] = []) => db.prepare(sql).all(...args) as T[], now, timezone),
     ).join("\n");
@@ -99,13 +100,15 @@ test("only rounds that ended count: not one still going, one waiting to try agai
   const runs = [
     { claimedAt: at, finishedAt: null, usage: null },
     { claimedAt: null, finishedAt: null, usage: { input: 5, output: 5 } },
-    { claimedAt: null, finishedAt: at, usage: null },
-    // Stopped while waiting to try again, after a try that did spend something.
+    { claimedAt: null, finishedAt: null, usage: null, attempts: 1 },
+    { claimedAt: null, finishedAt: at, usage: null, attempts: 0 },
+    // Stopped while waiting to try again, with or without usage from the first try.
+    { claimedAt: null, finishedAt: at, usage: null, attempts: 1 },
     { claimedAt: null, finishedAt: at, usage: { input: 5, output: 5 } },
   ];
   assert.equal(
     spendLine(runs, now, "Asia/Shanghai"),
-    "今天      1 轮 · 10 Token · 费用没上报\n最近 7 天 1 轮 · 10 Token · 费用没上报",
+    "今天      2 轮 · 10 Token（1 轮没上报） · 费用没上报\n最近 7 天 2 轮 · 10 Token（1 轮没上报） · 费用没上报",
   );
 });
 
@@ -179,4 +182,22 @@ test("status includes runs beyond the first page, including old runs that finish
     "今天      1 轮 · 1000 Token · $9.00",
     "最近 7 天 1 轮 · 1000 Token · $9.00",
   ]);
+
+  hub.ingest("app", { id: "offline", type: "feedback.new", subject: "offline" }, clock);
+  const offline = hub.claimNext("w1", "offline", clock)!;
+  hub.started(offline.run, offline.token, { session: "offline" }, clock);
+  hub.finish(offline.run, offline.token, { outcome: "failed", error: "offline" }, clock);
+  const queued = await client.state();
+  assert.equal(queued.totals.retrying, 1);
+  hub.cancel(offline.run, clock);
+  const stopped = await client.state();
+  for (const period of ["today", "week"] as const) {
+    const before = queued.spending[period];
+    assert.deepEqual(stopped.spending[period], {
+      ...before,
+      rounds: before.rounds + 1,
+      missingTokens: before.missingTokens + 1,
+      missingCost: before.missingCost + 1,
+    });
+  }
 });

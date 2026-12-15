@@ -247,7 +247,11 @@ export function cancels(view: View, worker: string): number[] {
 }
 
 export function unrouted(view: View, limit = 20) {
-  return rows(view, "events", { routed: "[]" }, limit, true);
+  return rows(view, "events", { routed: "[]", blocked: null }, limit, true);
+}
+
+export function blocked(view: View, limit = 20) {
+  return rows(view, "events", { blocked: "hops" }, limit, true);
 }
 
 export const safeFact = (fact: Fact) => ({ ...fact, changes: fact.changes.filter(({ table }) => table !== "keys") });
