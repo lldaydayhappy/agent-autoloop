@@ -22,7 +22,8 @@ export { readSharedPolicy, selectReview, sharedPolicy, type SharedPolicy } from 
 /** High and medium findings are listed for the lead developer's decision; low findings are reference only. */
 export type Finding = { level: "high" | "medium" | "low"; title: string; how: string; text: string };
 /** What a review found, or the agent whose change the project's settings let through without one. */
-export type Reviewed = Finding[] | { exempt: string } | { blocked: string } | { changed: true } | { docsOnly: true };
+export type Reviewed =
+  Finding[] | { exempt: string | null } | { blocked: string } | { changed: true } | { docsOnly: true };
 
 // 挡上线 and 建议 are the levels review.command was documented to print before 1.12.0. They are deprecated, read as
 // high and low so existing reviewer commands keep working, and go away in the next major version.

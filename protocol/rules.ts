@@ -126,7 +126,7 @@ function checkRule(issues: string[], rules: Rules, rule: Rule, names: Set<string
 export function parseRules(json: string, now: number, timezone: string): Rules {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(json);
+    parsed = JSON.parse(json.replace(/^\uFEFF/, ""));
   } catch (error) {
     throw new RulesError([`不是 JSON：${(error as Error).message}`]);
   }

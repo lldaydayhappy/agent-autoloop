@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { itemSubject } from "../../worker/contract.ts";
 import { createIO, gh, isGitHubHiccup, type DeliveryOptions } from "./github.ts";
 import {
   ChecksStillRunning,
@@ -231,7 +232,7 @@ if (import.meta.main) {
   });
   const context =
     values.pr !== undefined
-      ? { events: [{ subject: `${repo}#${values.pr}` }] }
+      ? { events: [{ subject: itemSubject(repo, values.pr) }] }
       : JSON.parse(readFileSync(process.env.AGENT_AUTOLOOP_CONTEXT!, "utf8"));
   run(repo, context, values["test-local-health"], {
     autoMerge: values["auto-merge"],

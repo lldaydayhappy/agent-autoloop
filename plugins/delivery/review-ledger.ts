@@ -6,8 +6,13 @@ const ROUND = /^第 (\d+) 轮(复核)?（([^）\n]+)，([a-z]+(?: \+ [a-z]+)*)�
 const ITEM = /^(\d+)\. /;
 const isRoundLine = (line: string) => /^第 \d+ 轮(?:复核)?（/.test(line);
 const isLowHeader = (line: string) => /^(?:低风险|建议)（/.test(line);
-export const KEPT_HANDLING =
-  /^(?:不改|不修改|不采纳|保留|误报|不成立|不适用|无需|维持|设计如此|有意|接受|不做|暂不|已知|代码不改|说明不改|按既有|按现有)/;
+/** How a 处理 reply opens when the code stays as it is. 接受 opens 接受风险 and 接受建议 alike: it keeps the code unless it says the code was fixed. */
+const KEPT_HANDLING =
+  /^(?:不改|不修改|不采纳|保留|误报|不成立|不适用|无需|维持|设计如此|有意|不做|暂不|已知|代码不改|说明不改|按既有|按现有)/;
+/** 已修、已改、已补、修好: a reply saying the code was fixed. */
+const FIX_CLAIM = /已(?:经)?(?:修|改|补)|修好|改好/;
+const keptHandling = (reply: string) =>
+  KEPT_HANDLING.test(reply) || (reply.startsWith("接受") && !FIX_CLAIM.test(reply));
 
 function section(body: string) {
   return /^## Codex 审查[ \t]*(?:\n|$(?![\s\S]))([\s\S]*?)(?=^## |$(?![\s\S]))/m.exec(body);
@@ -74,7 +79,7 @@ export function ledger(description: string | null | undefined) {
       }
     }
     const claimedFixed = [...handlings]
-      .filter(([, reply]) => reply.length > 0 && !KEPT_HANDLING.test(reply))
+      .filter(([, reply]) => reply.length > 0 && !keptHandling(reply))
       .map(([num]) => num);
     return {
       number: Number(number),

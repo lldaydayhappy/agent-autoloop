@@ -11,7 +11,7 @@
 // the poll asks GitHub one question at a time, so a change handed over waits behind twenty seconds of questions; without a
 // notify command, a check that fails while the handoff waits, or before the hub retries a refused round, is taken for one that
 // failed before the delivery was asked for and run again, or so is one failing before a handoff GitHub turned away at first
-// comes back.
+// comes back; a long repository name makes a polled event's type too long, and the whole receipt is turned away.
 // Nothing here reaches GitHub: `gh` is a stand-in first on PATH, and the Git remote is a local folder.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -24,7 +24,7 @@ import { createIO, github, isGitHubHiccup, pages, type DeliveryOptions } from ".
 import { poll } from "../plugins/delivery/poll.ts";
 import { settings } from "../plugins/delivery/project.ts";
 import { run } from "../plugins/delivery/run.ts";
-import { readMessage } from "../worker/contract.ts";
+import { readMessage, resultFrom } from "../worker/contract.ts";
 
 const root = mkdtempSync(join(tmpdir(), "agent-autoloop-delivery-run-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -322,6 +322,58 @@ test("the poll asks its questions together, not one after another", async () => 
   let most = 0;
   for (const mark of trace) most = Math.max(most, (open += mark === "b" ? 1 : -1));
   assert.ok(most >= 4, trace);
+});
+
+test("a long repository name gives every polled event a type within the protocol, and one that fits keeps its own", async () => {
+  // GitHub allows a 39-character owner and a 100-character name; at 41 the type of an unattended return reached 65.
+  const repos = [
+    "org/" + "a".repeat(36),
+    "org/" + "a".repeat(37),
+    "org/" + "a".repeat(41),
+    "o".repeat(39) + "/" + "a".repeat(100),
+  ];
+  for (const repo of repos) {
+    const order = "&sort=created&direction=asc";
+    answers({
+      [`repos/${repo}/issues?state=all&labels=deliver&per_page=100${order}`]: [
+        { number: 1, pull_request: {} },
+        { number: 3, state: "open" },
+      ],
+      [`repos/${repo}/issues?state=all&labels=ask-owner&per_page=100${order}`]: [],
+      [`repos/${repo}/issues/1/events?per_page=100`]: [{ event: "labeled", id: 8, label: { name: "deliver" } }],
+      [`repos/${repo}/issues/3/events?per_page=100`]: [{ event: "labeled", id: 9, label: { name: "deliver" } }],
+      [`repos/${repo}/pulls/1`]: { state: "open", head: { sha: "aaa" } },
+      [`repos/${repo}/issues?state=all&labels=deliver-attended&per_page=100`]: [
+        { number: 2, pull_request: {}, labels: [{ name: "deliver-attended" }] },
+      ],
+      [`repos/${repo}/pulls/2`]: {
+        state: "open",
+        head: { sha: "bbb" },
+        labels: [{ name: "deliver-attended" }],
+        html_url: `https://github.com/${repo}/pull/2`,
+      },
+      [`repos/${repo}/commits/bbb/status?per_page=100`]: {
+        raw: JSON.stringify({
+          statuses: [{ id: 1, state: "failure", context: "delivery", created_at: "2020-01-01T00:00:00Z" }],
+        }),
+      },
+    });
+    const events = await poll(repo, true);
+    const { problem } = resultFrom({ outcome: "done", receipt: { events } }, {});
+    assert.equal(problem, undefined, repo);
+    const kinds = ["pr", "issue", "unacknowledged"];
+    assert.deepEqual(
+      events.map((event) => event.type.slice(event.type.lastIndexOf(".") + 1)),
+      kinds,
+    );
+    // Routing rules name each type that fits as they always have; only one that would pass 64 characters is cut, so at
+    // 45 characters the pull request's type stays whole while the unattended one is cut.
+    for (const [at, kind] of kinds.entries()) {
+      const whole = `delivery.${repo.replace("/", ".")}.${kind}`;
+      if (whole.length <= 64) assert.equal(events[at].type, whole);
+      else assert.equal(events[at].type.length, 64, events[at].type);
+    }
+  }
 });
 
 const reviewer = join(root, "reviewer.mjs");

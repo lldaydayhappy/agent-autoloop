@@ -89,6 +89,8 @@ test("published text limits count Unicode characters, including astral code poin
   const event = { id: "x", type: "one", summary: "😀".repeat(200) };
   assert.deepEqual(checkSchema("event", event), []);
   assert.equal(parseEvent(event).summary, event.summary);
+  // Without the limit in it, a type one character too long reads as one written with the wrong characters.
+  assert.throws(() => parseEvent({ id: "x", type: "a".repeat(65) }), /64/);
   assert.deepEqual(checkSchema("tell-source", { key: "unicode", text: "😀".repeat(20000) }), []);
   const receipt = { outcome: "done", summary: "😀".repeat(500) };
   assert.deepEqual(checkSchema("result", receipt), []);

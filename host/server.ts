@@ -61,12 +61,19 @@ async function adaptWebhook(source: string, headers: Headers, body: string) {
   if (!adapter || !/^[a-z][a-z0-9-]*$/.test(adapter)) throw new NotFound("这个来源不收 Webhook");
   const translate = await loadPlugin(adapter, "source");
   const secret = process.env[`AGENT_AUTOLOOP_SECRET_${source.toUpperCase().replaceAll("-", "_")}`] ?? "";
+  let events: unknown;
   try {
-    const events = translate({ headers: Object.fromEntries(headers), body, secret });
-    return Array.isArray(events) ? events : [];
+    events = translate({ headers: Object.fromEntries(headers), body, secret });
   } catch {
     throw new AuthError("验签没过");
   }
+  if (!Array.isArray(events)) {
+    // An async plugin is outside this contract. Observe its rejection so reporting that contract error cannot also become
+    // an unhandled rejection that takes down the hub.
+    if (events && typeof events === "object" && "then" in events) void Promise.resolve(events).catch(() => {});
+    throw new Error(`来源插件 ${adapter} 没有返回事件数组`);
+  }
+  return events;
 }
 
 export function makeHandler(commit = "dev") {

@@ -10,6 +10,8 @@
 // client sees success even though its typed answer was lost.
 // Machine-readable hub results are missing from structuredContent or disagree with the JSON kept for text-only clients;
 // an array result is advertised as a 2025-11-25 structured object and strict clients reject it.
+// Cancelling a tool call leaves its HTTP request running or sends a late response; unknown, malformed or completed
+// cancellation notifications disturb other calls.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -320,6 +322,52 @@ test("a slow tool call holds up neither a ping nor another call, and is still an
     assert.equal(mcp.child.exitCode, 0);
   } finally {
     release();
+    await mcp.close();
+  }
+});
+
+test("cancelling a tool call closes its HTTP request and sends no late response", async () => {
+  let requestStarted!: () => void;
+  const started = new Promise<void>((resolve) => (requestStarted = resolve));
+  let requestClosed!: () => void;
+  const closed = new Promise<void>((resolve) => (requestClosed = resolve));
+  const mcp = await connect((req, res) => {
+    requestStarted();
+    res.on("close", requestClosed);
+  });
+  try {
+    mcp.send({ id: 2, method: "tools/call", params: { name: "status", arguments: {} } });
+    await started;
+    mcp.send({ method: "notifications/cancelled", params: { requestId: 2, reason: "no longer needed" } });
+    await Promise.race([
+      closed,
+      new Promise((_, reject) => setTimeout(() => reject(new Error("cancelled hub request stayed open")), 1_000)),
+    ]);
+
+    mcp.send({ method: "notifications/cancelled", params: { requestId: 999 } });
+    mcp.send({ method: "notifications/cancelled", params: {} });
+    mcp.send({ id: 3, method: "ping" });
+    assert.deepEqual((await mcp.answered(3)).result, {});
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(
+      mcp.answers().some((answer) => answer.id === 2),
+      false,
+      "a cancelled request has no response",
+    );
+  } finally {
+    await mcp.close();
+  }
+});
+
+test("cancelling an already completed tool call changes nothing", async () => {
+  const mcp = await connect((_req, res) => res.end("{}"));
+  try {
+    mcp.send({ id: 2, method: "tools/call", params: { name: "status", arguments: {} } });
+    assert.deepEqual((await mcp.answered(2)).result.structuredContent, {});
+    mcp.send({ method: "notifications/cancelled", params: { requestId: 2 } });
+    mcp.send({ id: 3, method: "ping" });
+    assert.deepEqual((await mcp.answered(3)).result, {});
+  } finally {
     await mcp.close();
   }
 });

@@ -9,7 +9,7 @@
 // new session for it; what Claude said before a background task ended is taken for its answer, or starts the wait for a
 // turn that won't exit; the raw messages of a broken Claude run become the reason it failed. A receipt an Agent wrote
 // and then lost because a background task called it back for another turn is dropped, so the card it asked for never
-// exists and the work looks untouched; or, carried along, it replaces one the last turn wrote wrongly, so a cancelled
+// exists and the work looks untouched; or, carried along, it replaces one a later turn wrote wrongly, so a cancelled
 // review comes back. Claude's tokens leave out what it read from its cache while the others' count it, so the same
 // work reads as a fraction of Codex's. A line of output that's JSON
 // but no message, like `null`, stops a plugin reading anything. A command line's placeholder pass rewrites the prompt
@@ -293,7 +293,15 @@ test("Claude Code: a receipt it wrote isn't lost when a background task calls it
     const message = readMessage(claude.read(stream(init, earlier, init, said(last)), 0, "").text!);
     assert.equal(message.receipt, undefined, "the older receipt stands in for the one it got wrong");
     assert.ok(message.problem, "and it isn't asked to write its own again");
+    // One more callback without a receipt must still leave that cancellation for repair.
+    const again = stream(init, earlier, init, said(last), init, said("没事可做：已取消"));
+    const handed = resultFrom(readMessage(claude.read(again, 0, "").text!), {});
+    assert.equal(handed.problem, message.problem, "the broken cancellation was lost on the next callback");
+    assert.equal(handed.result.later, undefined);
+    assert.equal(handed.result.summary, "已取消");
   }
+  const ordinary = stream(init, earlier, init, said('状态\n```json\n{"count":1}\n```'), init, said("完成"));
+  assert.deepEqual(readMessage(claude.read(ordinary, 0, "").text!).receipt, readMessage(earlier.result).receipt);
 });
 
 test("Codex: access, new and going on", { skip: !stubbed(codex, {}) }, () => {

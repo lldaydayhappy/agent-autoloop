@@ -31,10 +31,11 @@ function removeWritten(target: string, existed: boolean) {
   for (const name of names) rmSync(path.join(target, name), { force: true });
 }
 
-/** Writes a backup folder nothing exists in yet: the database first, then whichever of the files are there. */
+/** Writes the database and its key to an empty folder, along with whichever optional files are there. */
 export async function backup(home: string, target: string) {
   const database = path.join(home, DB);
   if (!existsSync(database)) throw new Error("还没装好：先运行 agent-autoloop init");
+  if (!existsSync(path.join(home, KEY))) throw new Error(`缺 ${KEY}，无法备份。请先找回与 ${DB} 配套的原密钥。`);
   const existed = existsSync(target);
   if (existed && readdirSync(target).length) throw new Error(`备份目录不是空的：${target}`);
   try {
@@ -43,7 +44,8 @@ export async function backup(home: string, target: string) {
     const files = [DB];
     for (const name of FILES) {
       const from = path.join(home, name);
-      if (!existsSync(from)) continue;
+      // The key could have disappeared while the database was being copied. Its copy must still succeed.
+      if (name !== KEY && !existsSync(from)) continue;
       copyFileSync(from, path.join(target, name));
       chmodSync(path.join(target, name), 0o600);
       files.push(name);

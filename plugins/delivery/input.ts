@@ -1,10 +1,11 @@
 // What the delivery reads from the hub's context and hands back to it: which item an event means, and the receipt.
+import { itemSubject } from "../../worker/contract.ts";
 import type { Delivered } from "./delivery.ts";
 
 export function subjectNumber<E extends { subject: string }>(repo: string, context: { events: E[] }) {
   const subjects = [...new Set(context.events.map((event) => event.subject))];
-  const suffix = subjects[0]?.slice(repo.length + 1);
-  if (subjects.length !== 1 || !subjects[0].startsWith(`${repo}#`) || !/^[1-9]\d*$/.test(suffix)) {
+  const suffix = /#([1-9]\d*)$/.exec(subjects[0] ?? "")?.[1];
+  if (subjects.length !== 1 || !suffix || subjects[0] !== itemSubject(repo, suffix)) {
     throw new Error("事件没有指向规则指定仓库的同一个事项");
   }
   const number = Number(suffix);
@@ -48,9 +49,9 @@ export function pendingEvents(
   rows: { number: number; head: string; labelEvent: number; kind: string }[],
 ) {
   return rows.map(({ number, head, labelEvent, kind }) => ({
-    id: `${repo}#${number}:${labelEvent}:${head}`,
+    id: `${itemSubject(repo, number)}:${labelEvent}:${head}`,
     type: `${kind}.labeled`,
-    subject: `${repo}#${number}`,
+    subject: itemSubject(repo, number),
     link: `https://github.com/${repo}/${kind === "pull_request" ? "pull" : "issues"}/${number}`,
   }));
 }

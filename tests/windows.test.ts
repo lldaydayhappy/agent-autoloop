@@ -45,7 +45,7 @@ const hub = {
   started: async () => ({}),
   result: async (run: number, _token: string, value: unknown) => {
     results.set(run, value);
-    return {};
+    return { rejected: [] };
   },
 };
 const worker = () => createWorker({ name: "windows", hub: hub as any, wait: 0 });
@@ -607,7 +607,7 @@ test("Windows keeps a turn after the worker process exits", { skip: !windows }, 
     const { createWorker } = await import(${JSON.stringify(module)});
     const worker = createWorker({ name: 'child', hub: {
       work: async () => ({job: ${JSON.stringify(input)}, cancel: []}),
-      started: async () => ({}), result: async () => ({})
+      started: async () => ({}), result: async () => ({ rejected: [] })
     }});
     await worker.tick();
     process.exit(0);

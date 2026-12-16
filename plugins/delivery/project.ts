@@ -80,6 +80,8 @@ export function settings(value: any, testLocalHealth = false): Settings {
     new RegExp(jsPattern(health.pattern));
     const { require } = health;
     if (require !== undefined && (!require || typeof require !== "object" || Array.isArray(require))) bad();
+    // The health response must hold each value as it is: an object or a list there never equals one parsed here.
+    if (require && Object.values(require).some((value) => value !== null && typeof value === "object")) bad();
   }
   return {
     ...value,

@@ -18,7 +18,8 @@
 // with no marker for the retry to go by, or leave a review-only PR looking like a full delivery that the retry then merges;
 // a change merged without a review, by its agent's exemption, is attested as reviewed, or passes as reviewed when a review
 // is asked for while it waits for its check; an out-of-date project toolkit is allowed to merge, an enabled auto-merge
-// survives a failed recheck of that toolkit; a lost auto-merge response triggers a second mutation; a lost branch-update
+// survives a failed recheck of that toolkit; waiting for approval holds the merge lock, or re-enabling auto-merge skips it;
+// a lost auto-merge response triggers a second mutation; a lost branch-update
 // response ignores the already-synchronized head instead of continuing the same handoff; an accepted check with no jobs
 // waits through five half-hour retries, or is restarted repeatedly, and a draft or manual run then authorizes merging;
 // a missing ready run or required job never triggers recovery, or recovery reuses the first ready time and refuses too soon;
@@ -151,6 +152,27 @@ test("a change exempt from review merges with an attestation that says so", asyn
   const attested = state.statuses.find((s: any) => s.context === "my-review");
   assert.equal(attested.state, "success");
   assert.match(attested.description, /codex.*免审/);
+});
+test("a change exempt by an empty review plan is not attested as reviewed", async () => {
+  const { io, state } = fixture();
+  io.review = async () => ({ exempt: null });
+  assert.equal((await deliver("example/app", 1, io)).merged, "merged");
+  const attested = state.statuses.find((s: any) => s.context === "my-review");
+  assert.equal(attested.state, "success");
+  assert.match(attested.description, /按策略免审/);
+  assert.doesNotMatch(attested.description, /审查通过/);
+});
+test("review-only asked for while a change exempt by an empty review plan is reviewed gets it reviewed", async () => {
+  const { io, state } = fixture();
+  const asked: boolean[] = [];
+  io.review = async (pr) => {
+    asked.push(pr.labels.some((label: any) => label.name === "deliver-review"));
+    if (asked.length === 1) state.pr.labels = [{ name: "deliver" }, { name: "deliver-review" }];
+    return asked.at(-1) ? [] : { exempt: null };
+  };
+  assert.equal((await deliver("example/app", 1, io)).reviewOnly, true);
+  assert.deepEqual(asked, [false, true]);
+  assert.equal(state.merges, 0);
 });
 test("a missing label or closed PR launches nothing; forks are refused", async () => {
   for (const change of [{ labels: [] }, { state: "closed" }]) {
@@ -489,6 +511,37 @@ test("auto-merge uses the checked head and reads back a lost response before ret
   assert.equal((await deliver("example/app", 1, io)).merged, "merged");
   assert.deepEqual(requested, ["head"]);
   assert.equal(state.merges, 0);
+});
+test("each auto-merge request takes the repository lock and leaves approval waits outside it", async () => {
+  const { io, state } = fixture();
+  let locked = false;
+  let locks = 0;
+  io.withMergeLock = async (fn) => {
+    locked = true;
+    // On the third attempt another client enables auto-merge while this one is acquiring the lock.
+    if (++locks === 3) state.pr.auto_merge = {};
+    try {
+      return await fn();
+    } finally {
+      locked = false;
+    }
+  };
+  let requests = 0;
+  io.enableAuto = async () => {
+    assert.ok(locked, "auto-merge requested outside the repository lock");
+    requests++;
+    state.pr.auto_merge = {};
+  };
+  let waits = 0;
+  io.wait = async () => {
+    assert.ok(!locked, "approval wait inside the repository lock");
+    assert.ok(state.pr.auto_merge);
+    if (++waits < 3) state.pr.auto_merge = null;
+    else Object.assign(state.pr, { merged_at: "now", merge_commit_sha: "merged" });
+  };
+  assert.equal((await deliver("example/app", 1, io)).merged, "merged");
+  assert.equal(locks, 3);
+  assert.equal(requests, 2);
 });
 test("a toolkit falling behind while auto-merge waits is refused with auto-merge off", async () => {
   const { io, state } = fixture();

@@ -474,8 +474,8 @@ export function createWorker({
 
   /** A turn has ended. What it said is a result, or a reason to ask it again without redoing anything. */
   function conclude(entry: Entry, adapter: Adapter, code: number | null, unseen = false) {
-    // One ended because its turn was over but it wouldn't exit said what it had to say first.
-    const seen = read(entry, adapter, entry.finishedAt ? 0 : code);
+    // Ignore the exit code only when we stopped a finished turn. It can still fail on its own during the grace period.
+    const seen = read(entry, adapter, entry.why === "finished" ? 0 : code);
     entry.usage = addUsage(addUsage(entry.usage, seen.usage), sessionRise(entry, seen));
     const session = seen.session ?? (entry.turn > 0 ? madeUp(entry, adapter, seen) : undefined);
     if (seen.session) entry.session = seen.session;
@@ -513,9 +513,13 @@ export function createWorker({
       const limited = dateTime(seen.limitedUntil) && { limitedUntil: seen.limitedUntil };
       return endWith(entry, { outcome: "failed", error: fit(error, 500), ...limited, ...known, ...usage });
     }
-    const { result, problem } = resultFrom(readMessage(seen.text), { session, usage: entry.usage });
-    if (entry.repairs && !problem && result.outcome === "failed") return discardReceipt(entry, adapter, result.error!);
-    if (!problem) return endWith(entry, result);
+    const message = readMessage(seen.text);
+    const { result, problem } = resultFrom(message, { session, usage: entry.usage });
+    if (!problem) {
+      if (entry.repairs && result.outcome === "failed") return discardReceipt(entry, adapter, result.error!);
+      if (entry.repairs && !message.receipt) return discardReceipt(entry, adapter, "重写时没有附上回执");
+      return endWith(entry, result);
+    }
     // Its work is done and only the receipt is wrong: it writes the receipt again, and does nothing again.
     if (entry.repairs < REPAIRS && seen.session) {
       log(`run ${entry.run}: receipt not readable (${problem}); asking again`);
@@ -629,10 +633,15 @@ export function createWorker({
     if (!entry.result) return;
     try {
       const answer = await hub.result(entry.run, entry.token, entry.result);
-      for (const item of answer?.rejected ?? []) log(`run ${entry.run}: not applied: ${JSON.stringify(item)}`);
+      // The hub always says what it didn't apply; a 200 without that came from something in front of it, so send again.
+      // Sending again is safe: the hub gives the same execution's same result the same answer.
+      if (!Array.isArray(answer?.rejected)) {
+        return log(`run ${entry.run}: couldn't hand in the result: the hub's answer didn't confirm it`);
+      }
+      for (const item of answer.rejected) log(`run ${entry.run}: not applied: ${JSON.stringify(item)}`);
       log(`run ${entry.run}: ${entry.result.outcome}`);
     } catch (error) {
-      if (!(error instanceof HubError) || error.status >= 500) {
+      if (!(error instanceof HubError) || error.status < 400 || error.status >= 500) {
         return log(`run ${entry.run}: couldn't hand in the result: ${error}`);
       }
       log(`run ${entry.run}: the hub refused its result (${error.status}: ${error.message}); dropped`);

@@ -472,7 +472,15 @@ async function join(args: string[]) {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-type Card = { id: number; kind: string; title: string; text: string; options: string[]; recommend: number | null };
+type Card = {
+  id: number;
+  rule: string;
+  kind: string;
+  title: string;
+  text: string;
+  options: string[];
+  recommend: number | null;
+};
 
 function showCard(card: Card) {
   console.log(`\n【${card.kind === "ask" ? "等你决定" : "要你留意"}】#${card.id} ${card.title}`);
@@ -502,10 +510,14 @@ async function tryIt() {
   // A hub that can't be reached is said just below, when the event doesn't go through.
   const before = await owner.state().catch(() => ({ runs: [] }));
   const attempts = attemptsOf(before.runs);
-  await client(config.source.key, config)
+  const { routed, paused } = await client(config.source.key, config)
     .event({ id: `try-${stamp}`, type: "try.start", subject: `#${stamp}` })
     .catch((error) => fail(`连不上中台（${error.message}）：先 agent-autoloop up 或 agent-autoloop service install`));
-  const retrying = waitingRetry(before.runs);
+  if (!routed.length) {
+    if (paused?.length) return fail(`试跑规则暂停中：${paused.join("、")}。恢复后再试。`);
+    return fail("没有规则接 try.start 事件。检查试跑规则后再试。");
+  }
+  const retrying = waitingRetry(before.runs, routed);
   if (retrying) {
     const clock = { timeZone: before.timezone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" } as const;
     const time = new Date(retrying.notBefore).toLocaleString("zh-CN", clock);
@@ -515,12 +527,12 @@ async function tryIt() {
   for (let i = 0; i < 300; i++) {
     await sleep(1000);
     const state = await owner.state();
-    const failed = newFailure(state.runs, attempts);
+    const failed = newFailure(state.runs, attempts, routed);
     if (failed) return fail(`Agent 没跑成：${failed.error}\n运行 agent-autoloop doctor 看看。`);
     if (asked === null) {
       // An agent asking the same thing again lands on the card already open, so this may be from before: it's the one.
       const card: Card | undefined = state.cards.find(
-        (open: Card) => open.kind === "ask" && open.title.startsWith("试跑"),
+        (open: Card) => routed.includes(open.rule) && open.kind === "ask" && open.title.startsWith("试跑"),
       );
       if (!card) continue;
       asked = card.id;

@@ -28,7 +28,11 @@ export default function ({ headers, body, secret }) {
   const sign = "sha256=" + createHmac("sha256", secret).update(body).digest("hex");
   const given = String(headers["x-sign"] ?? "");
   if (given.length !== sign.length || !timingSafeEqual(Buffer.from(given), Buffer.from(sign))) throw new Error("bad signature");
-  return JSON.parse(body).items;
+  const parsed = JSON.parse(body);
+  if (parsed.result === "object") return {};
+  if (parsed.result === "promise") return Promise.resolve([]);
+  if (parsed.result === "rejected") return Promise.reject(new Error("async source failed"));
+  return parsed.items;
 }`,
 );
 process.env.AGENT_AUTOLOOP_SECRET_HOOKS = "hook-secret";
@@ -447,6 +451,30 @@ test("someone else's webhook goes through its source's adapter: signed, or not t
   assert.ok(!refused.text.includes("hook-secret"));
   assert.equal((await call("/v1/in/app", { raw: items })).status, 404, "a source without an adapter takes no webhooks");
   assert.equal((await call("/v1/in/nowhere", { raw: items })).status, 404);
+});
+
+test("a source plugin must return an event array instead of silently losing a webhook", async () => {
+  const sign = (body: string) => "sha256=" + createHmac("sha256", "hook-secret").update(body).digest("hex");
+  const errors: unknown[][] = [];
+  const original = console.error;
+  console.error = (...args) => errors.push(args);
+  try {
+    for (const result of ["object", "promise", "rejected"]) {
+      const body = JSON.stringify({ result });
+      const refused = await call("/v1/in/hooks", { raw: body, headers: { "x-sign": sign(body) } });
+      assert.equal(refused.status, 500, result);
+      assert.deepEqual(refused.json, { error: "中台出错了" });
+    }
+  } finally {
+    console.error = original;
+  }
+  assert.equal(errors.length, 3);
+  assert.ok(errors.every(([error]) => String(error).includes("没有返回事件数组")));
+
+  const empty = JSON.stringify({ items: [] });
+  const accepted = await call("/v1/in/hooks", { raw: empty, headers: { "x-sign": sign(empty) } });
+  assert.equal(accepted.status, 200);
+  assert.deepEqual(accepted.json, { events: [] });
 });
 
 test("there's no other page: what's going on is read through the doors", async () => {

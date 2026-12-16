@@ -898,6 +898,12 @@ const HANDLERS: Record<string, (draft: Draft, ...args: any[]) => unknown> = {
     if (draft.rules && rules.timezone !== draft.rules.timezone) {
       for (const schedule of rows(draft.view, "schedules")) put(draft, "schedules", schedule.rule, { cron: null });
     }
+    // Taken out or made to take events, it starts again from when it's back, as a new one does: the moment that went by
+    // while it was away isn't owed as if the hub had slept through it (#544).
+    for (const schedule of rows(draft.view, "schedules", { cron: { not: null } })) {
+      const rule = rules.rules.find((rule: Rule) => rule.name === schedule.rule);
+      if (!rule || eventRule(rule)) put(draft, "schedules", schedule.rule, { cron: null });
+    }
     for (const run of rows(draft.view, "runs", { state: "queued" })) {
       if (ruleOf(rules, run.rule)) assignQueued(draft, run);
       else stopRun(draft, run, "rule-gone", ...ruleGone(run.rule));

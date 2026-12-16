@@ -5,7 +5,7 @@ import { AuthError, Conflict, InputError, NotFound } from "./errors.ts";
 import { iso, type Row, type View } from "./evolve.ts";
 import { agentsOf, cancels, cardView, configuration, eventOutcome } from "./query.ts";
 import { eventRule, ruleOf } from "./rules.ts";
-import { isAsk } from "../protocol/validate.ts";
+import { isAsk, MAX_BODY } from "../protocol/validate.ts";
 
 export type Services = {
   now(): number;
@@ -25,7 +25,6 @@ export type Services = {
   adapt(source: string, headers: Headers, body: string): Promise<unknown[]>;
 };
 
-const MAX_BODY = 1024 * 1024;
 const MAX_WAIT_SECONDS = 50;
 const LINK_LIFETIME = 7 * 86400_000;
 const CARD_LINK = /^\/c\/([A-Za-z0-9_-]{1,64})$/;

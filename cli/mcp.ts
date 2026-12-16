@@ -152,18 +152,21 @@ function callTool(hub: Hub, name: Tool["name"], args: any) {
 export async function mcp() {
   const config = readConfig();
   const tools = toolsFor(config);
+  const pending = new Map<unknown, AbortController>();
   const reply = (id: unknown, body: object) => console.log(JSON.stringify({ jsonrpc: "2.0", id, ...body }));
   const refuse = (id: unknown, code: number, message: string) => reply(id, { error: { code, message } });
 
-  async function answerCall(id: unknown, params: any) {
+  async function answerCall(id: unknown, params: any, signal: AbortSignal) {
     const tool = tools.find((tool) => tool.name === params?.name);
     const args = params?.arguments ?? {};
     if (!tool || !validArguments(tool, args)) return refuse(id, -32602, "工具名或参数不正确");
-    const hub = hubClient(config.url, usesSourceKey(tool.name) ? config.source!.key : config.owner!);
+    const hub = hubClient(config.url, usesSourceKey(tool.name) ? config.source!.key : config.owner!, { signal });
     try {
       const result = await callTool(hub, tool.name, args);
+      if (signal.aborted) return;
       reply(id, { result: toolResult(tool.outputSchema ? "object" : "text", result) });
     } catch (error) {
+      if (signal.aborted) return;
       reply(id, { result: { isError: true, content: [{ type: "text", text: (error as Error).message }] } });
     }
   }
@@ -179,6 +182,10 @@ export async function mcp() {
       return refuse(request?.id ?? null, -32600, "请求格式不正确");
     }
     const { id, method, params } = request;
+    if (method === "notifications/cancelled") {
+      pending.get(params?.requestId)?.abort();
+      return;
+    }
     if (id === undefined) return;
     if (method === "initialize") {
       const serverInfo = { name: "agent-autoloop", version: versionName() };
@@ -186,7 +193,12 @@ export async function mcp() {
     } else if (method === "ping") reply(id, { result: {} });
     else if (method === "tools/list") reply(id, { result: { tools } });
     // Each answers by itself, however long it takes: a client's ping has to get through meanwhile.
-    else if (method === "tools/call") void answerCall(id, params);
-    else refuse(id, -32601, "没有这个方法");
+    else if (method === "tools/call") {
+      const controller = new AbortController();
+      pending.set(id, controller);
+      void answerCall(id, params, controller.signal).finally(() => {
+        if (pending.get(id) === controller) pending.delete(id);
+      });
+    } else refuse(id, -32601, "没有这个方法");
   });
 }

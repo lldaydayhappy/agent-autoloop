@@ -199,3 +199,32 @@ test("why shows an answer typed as its own sentence, not the option index it lef
   assert.ok(output.includes("本人回答「怎么处理？」：先备份再删"), output);
   assert.ok(!output.includes("undefined"), output);
 });
+test("why keeps another run's question text and options out of a run's timeline", async () => {
+  const at = Date.parse("2026-11-09T00:00:00Z");
+  hub.ingest("shop", { id: "order-66", type: "order.created", subject: "order-66" }, at);
+  const first = hub.claimNext("mac-mini", "thread-1", at + 1000)!;
+  hub.finish(
+    first.run,
+    first.token,
+    {
+      outcome: "done",
+      ask: [
+        { title: "选哪家仓库？", text: "两家都是同一个供应商的直接仓。", options: ["东仓", "西仓"], key: "warehouse" },
+      ],
+    },
+    at + 2000,
+  );
+  const card = rows(hub.getView(), "cards").find((c) => c.run_id === first.run && c.kind === "ask")!;
+  hub.answer(card.id, { choice: 0, by: "本人" }, at + 3000);
+  const second = hub.claimNext("mac-mini", "thread-2", at + 4000)!;
+  hub.finish(second.run, second.token, { outcome: "done", summary: "从东仓发货" }, at + 5000);
+  const own = await cli("why", String(first.run));
+  const next = await cli("why", String(second.run));
+  assert.ok(own.includes("选哪家仓库？"), own);
+  assert.ok(own.includes("两家都是同一个供应商的直接仓。"), own);
+  assert.ok(own.includes("选项：东仓 / 西仓"), own);
+  // The answer that woke this run is told, but the question the other run asked is not this run's story.
+  assert.ok(next.includes("本人回答「选哪家仓库？」：东仓"), next);
+  assert.ok(!next.includes("两家都是同一个供应商的直接仓。"), next);
+  assert.ok(!next.includes("选项："), next);
+});

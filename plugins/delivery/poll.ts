@@ -1,4 +1,5 @@
 // What's waiting for delivery, as events: each labelled item, with an id that stays the same until something changes.
+import { shortName, itemSubject } from "../../worker/contract.ts";
 import { pagesTogether, readTogether } from "./github.ts";
 import { hasLabel, unattendedFailure } from "./handoff.ts";
 import { pendingEvents } from "./input.ts";
@@ -41,16 +42,18 @@ export async function poll(repo: string, dispatch = false) {
         const failure = statuses.find((item: any) => item.context === "delivery");
         if (!unattendedFailure(pr.labels, failure)) return null;
         return {
-          id: `${repo}#${issue.number}:unacknowledged:${failure.id}:${pr.head.sha}`,
-          type: `${prefix}.unacknowledged`,
-          subject: `${repo}#${issue.number}`,
+          id: `${itemSubject(repo, issue.number)}:unacknowledged:${failure.id}:${pr.head.sha}`,
+          type: typeOf("unacknowledged"),
+          subject: itemSubject(repo, issue.number),
           link: pr.html_url as string,
         };
       }),
     );
     return found.filter((event) => event !== null);
   };
-  const prefix = `delivery.${repo.toLowerCase().replace("/", ".")}`;
+  // The repository's name is cut, for each kind on its own, only when the type would pass the protocol's 64 characters.
+  const typeOf = (kind: string) =>
+    `delivery.${shortName(repo.toLowerCase().replace("/", "."), 54 - kind.length)}.${kind}`;
   const [delivering, asking, unread] = await Promise.all([
     labelled("deliver"),
     labelled("ask-owner"),
@@ -60,7 +63,7 @@ export async function poll(repo: string, dispatch = false) {
   if (!dispatch) return events;
   const pending = events.map((event) => ({
     ...event,
-    type: `${prefix}.${event.type === "pull_request.labeled" ? "pr" : "issue"}`,
+    type: typeOf(event.type === "pull_request.labeled" ? "pr" : "issue"),
   }));
   return [...pending, ...unread];
 }

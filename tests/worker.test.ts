@@ -14,7 +14,8 @@
 // taken as told when the telling failed, tried without end, or not told again after it came back and went away again.
 // Session-cumulative usage must become per-launch deltas, including after a worker restart.
 // A shell replacing itself with the final move must not lose its identity before the exit file is published.
-// A failed or timed-out receipt repair must preserve the original business outcome; cancellation must reap a child
+// A receipt too big for the hub to take is handed in and lost rather than rewritten.
+// A failed or timed-out repair, or one omitting the receipt, must preserve the business outcome; cancellation must reap a child
 // ignoring SIGTERM even after restart; adding usage must not turn a missing price into a reported zero.
 // A plugin that can't read what it printed, or gives back nothing, ends the worker, holds the run for ever, counts a run still
 // going as ended, or starts its prompt again in a new session, whether the run ended or vanished; or hands in a session made
@@ -25,7 +26,7 @@
 // call is run together with what came before it and counts as work done; an agent out of quota doesn't say until when, or
 // is started again in a new session that fails the same way; a failed turn whose agent won't go, or leaves
 // something holding its output, or closes its output and stays, holds its place until the time limit and loses the real
-// reason.
+// reason. Seeing a final message before a process exits must not hide its failing exit code.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -547,6 +548,28 @@ test("a receipt that can't be read is asked for again in the same session, doing
   assert.deepEqual(hub.results[0].usage, { input: 2, output: 2 }, "both turns count; no turn reported a price");
 });
 
+test("a receipt too big for the hub to take in one go is asked for again, not handed in and lost", async () => {
+  const hub = fakeHub();
+  const events = Array.from({ length: 100 }, (_, i) => ({ id: `row-${i}`, type: "item", detail: "中".repeat(3500) }));
+  const big = said(
+    "too-big",
+    `session=s-big\n做完了\n\n${FENCE}agent-autoloop\n${JSON.stringify({ events })}\n${FENCE}\n`,
+  );
+  const small = said(
+    "small-enough",
+    `session=s-big\n做完了\n\n${FENCE}agent-autoloop\n${JSON.stringify({ events: events.slice(0, 10) })}\n${FENCE}\n`,
+  );
+  const script = `if [ -n "$1" ]; then cat "${small}"; echo "$2" > "${folder}/big-asked-again.txt"; exit 0; fi; echo did-it >> "${folder}/big-work.txt"; cat "${big}"`;
+  hub.jobs.push(job({ use: "scripted", command: [script] }));
+  const w = worker(hub);
+  await until(w, () => hub.results.length === 1);
+  assert.equal(readFileSync(join(folder, "big-work.txt"), "utf8"), "did-it\n", "the work was done once");
+  const asked = readFileSync(join(folder, "big-asked-again.txt"), "utf8");
+  assert.match(asked, /不要重做/);
+  assert.match(asked, /少交几个 events/, "it's told what to cut");
+  assert.equal(hub.results[0].events.length, 10);
+});
+
 test("a plugin with sessions and nothing to open gets to rewrite its receipt too", async () => {
   const hub = fakeHub();
   const wrong = said("no-link-wrong", `session=s-2\n做完了\n\n${FENCE}agent-autoloop\n{ 不是 json\n${FENCE}\n`);
@@ -608,6 +631,30 @@ for (const failure of ["exit", "timeout", "unreadable", "empty", "failed-message
     );
   });
 }
+
+test("a repair without a receipt cannot turn a failed job into a success after restart", async () => {
+  const hub = fakeHub();
+  const given = job({ use: "scripted" });
+  const dir = join(home, "worker", "runs", `${given.run}-1`);
+  mkdirSync(dir, { recursive: true });
+  const original = `session=s\n没跑成：网络断了\n${FENCE}json\n{"notice":[{"title":"需查看","text":"服务不可达"}]}\n${FENCE}\n`;
+  writeFileSync(join(dir, "stdout-1.log"), original);
+  writeFileSync(join(dir, "stdout-2.log"), "session=s\n已重发，请确认\n");
+  writeFileSync(join(dir, "exit-2"), "0");
+  writeFileSync(
+    join(dir, "entry.json"),
+    JSON.stringify({ run: given.run, token: given.token, job: given, turn: 2, repairs: 1, session: "s", resume: "s" }),
+  );
+  const w = worker(hub);
+  await w.tick();
+  await w.tidy();
+  assert.equal(hub.results.length, 1);
+  const result = hub.results[0];
+  assert.equal(result.outcome, "failed");
+  assert.equal(result.error, "网络断了");
+  assert.equal(result.notice.length, 1);
+  assert.match(result.notice[0].text, /stdout-1\.log/);
+});
 
 test("a receipt that stays unreadable is given up on: the run ends on its first line, and the owner hears", async () => {
   const hub = fakeHub();
@@ -718,6 +765,34 @@ test("the session is told to the hub while it runs, with its link", async () => 
   await until(w, () => hub.starts.some((s) => s.session === "s-9" && s.link === "app://s-9"));
   open();
   await until(w, () => hub.results.length === 1);
+});
+
+test("a failing exit after a final message counts unless the worker stopped the finished turn", async () => {
+  const hub = fakeHub();
+  const recover = (state: object) => {
+    const given = job({ use: "zcode" });
+    const dir = join(home, "worker", "runs", `${given.run}-1`);
+    mkdirSync(dir, { recursive: true });
+    const entry = { run: given.run, token: given.token, job: given, turn: 1, repairs: 0, ...state };
+    writeFileSync(join(dir, "entry.json"), JSON.stringify(entry));
+    writeFileSync(join(dir, "stdout-1.log"), JSON.stringify({ sessionId: "sess_1", response: "处理完毕" }));
+    writeFileSync(join(dir, "stderr-1.log"), "postprocess failed");
+    writeFileSync(join(dir, "exit-1"), "1");
+    return given;
+  };
+  const unobserved = recover({});
+  const observed = recover({ finishedAt: 1000 });
+  const stopped = recover({ finishedAt: 1000, stopping: 32000, why: "finished" });
+  const w = worker(hub);
+  await w.tick();
+  await w.tidy();
+  for (const given of [unobserved, observed]) {
+    const result = resultOf(hub, given);
+    assert.equal(result.outcome, "failed", "polling the answer must not hide exit code 1");
+    assert.equal(result.error, "postprocess failed");
+    assert.equal(result.session, "sess_1");
+  }
+  assert.equal(resultOf(hub, stopped).summary, "处理完毕");
 });
 
 test("a turn that is over but doesn't exit is ended after a while, and its answer counts", async () => {
