@@ -2,7 +2,7 @@
 // and a weekday both given don't take either, while one written with a step counts as starred and so keeps both matching;
 // the wall clock is read in the wrong zone; a moment that doesn't exist on the day clocks go forward fires at a shifted
 // time, or one that happens twice on the day they go back fires twice; a schedule that never comes (February 30) never
-// returns; a zone that skips midnight itself still has a day start.
+// returns, or a leap day on a weekend is mistaken for one; a zone that skips midnight itself still has a day start.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { dayStart, describeCron, latestBefore, nextRun, parseCron } from "../kernel/cron.ts";
@@ -56,6 +56,10 @@ test("a moment that doesn't exist is skipped, and one that happens twice runs th
   assert.equal(next("30 2 8 3 *", "2026-03-01T00:00:00Z", "America/New_York"), "2027-03-08T07:30:00.000Z");
   assert.equal(next("30 1 1 11 *", "2026-10-31T00:00:00Z", "America/New_York"), "2026-11-01T05:30:00.000Z");
   assert.equal(next("30 1 1 11 *", "2026-11-01T05:30:00Z", "America/New_York"), "2027-11-01T05:30:00.000Z");
+});
+
+test("a weekend leap day can skip a non-leap century year", () => {
+  assert.equal(next("0 9 29 2 */6", "2088-02-29T09:00:00Z", "UTC"), "2116-02-29T09:00:00.000Z");
 });
 
 test("a schedule that never comes says so", () => {

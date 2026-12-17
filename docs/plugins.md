@@ -53,7 +53,7 @@ CLI 因为用量到了上限（订阅额度、限流窗口）没跑成时，和 
 
 Codex 的 Windows elevated 沙箱使用专用账号；插件给该账号组增加本轮 `context.json` 的读权限，不更改账号或沙箱模式。Codex 自己也会给用户目录下的文件夹（含数据目录）加这个账号组的读权限，见 [SECURITY](../SECURITY.md)。
 
-Windows 原生运行支持 `.exe`/`.com`、PowerShell `.ps1` 和 npm 生成的 `.cmd` 包装（直接执行其 JS 入口或 `.exe`，保留中文、多行及引号）。其他 `.bat`/`.cmd` 不作为 shell 源码启动，请用可执行程序或 `node script.js`。Unix 沿用登录 shell 查找命令，内置 Agent 插件（如 Claude Code、Codex）找不到程序时再看交互式 shell 的 PATH（`~/.zshrc`、`~/.bashrc` 里加的目录），`--command` 写的程序要在登录 shell 的 PATH 上或写完整路径；Windows 按 PATH 和 PATHEXT 找；Agent 自己也必须支持当前系统。文中的 shell、curl/jq 教程在 Unix 或 WSL 运行。
+Windows 原生运行支持 `.exe`/`.com`、PowerShell `.ps1` 和 npm 生成的 `.cmd` 包装（直接执行其 JS 入口或 `.exe`，保留中文、多行及引号）。只写程序名时，`init --command` 和接单程序都按 PATH 和 PATHEXT 查找，跳过同名的 `.bat` 继续找。明确指定的 `.bat` 和其他 `.cmd` 不作为 shell 源码启动，请用可执行程序或 `node script.js`。Unix 沿用登录 shell 查找命令，内置 Agent 插件（如 Claude Code、Codex）找不到程序时再看交互式 shell 的 PATH（`~/.zshrc`、`~/.bashrc` 里加的目录），`--command` 写的程序要在登录 shell 的 PATH 上或写完整路径。Agent 自己也必须支持当前系统。文中的 shell、curl/jq 教程在 Unix 或 WSL 运行。
 
 只需要打印最后一条消息时，用内置 `command` 加参数数组即可，不必写插件。参数里可以用 `{prompt}`、`{model}`、`{effort}`、`{cwd}`、`{context}`，每个参数只替换一轮，替换进去的提示词原样传给程序：提示词里写着 `{cwd}` 或 `$&`，到程序那边也还是这几个字，不会被再替换一次。每个 Agent 进程（包括内置插件配的 `program` 脚本）都能读到环境变量 `AGENT_AUTOLOOP_CONTEXT`（资料文件）和 `AGENT_AUTOLOOP_RUN`（第几轮）。同一轮重试、重写回执时编号不变；回答和到期的复查是新的一轮，编号不同。
 
@@ -126,7 +126,7 @@ Claude 委托 Codex 的完整规则、Skill 和参数调用脚本见[浏览器�
 
 Codex 的三个档位已用插件命令实跑；ZCode 已用真实 CLI 跑通 `edit` 模式、提问和回答后的会话续接，`plan`、`yolo` 按它的 `--mode` 说明整理；DeepSeek Harness 和 Claude Code 分别依据 [DSH 文档](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/cli/reference/README.md)和[官方权限说明](https://code.claude.com/docs/en/permission-modes)整理，没有调用模型实跑。Codex 的命令网络限制与托管搜索、MCP 不是同一个边界，详见[官方沙箱说明](https://learn.chatgpt.com/docs/agent-approvals-security)。用户的 CLI 配置可能改变上述能力；`read` 也不代表读不到本机密钥。
 
-ACP 的 `access` 只管 Agent 主动来问的操作。规范允许 Agent 不询问就执行，这种操作 `access` 拦不住，要用 Agent 自己的模式限制，比如 `command` 里写 `env INITIAL_AGENT_MODE=read-only …`。ACP Agent 在新开或接回的会话里列出可选模型（`models`）或模型、思考深度选项（`configOptions` 里 `category` 为 `model`、`thought_level` 的）时，桥接按 `model`、`effort` 选好再发提示词；写了它没列出的，这一轮报错并列出可选的，不拿别的模型跑。什么都不列出的 Agent 里这两项照旧不生效，`tier` 也不生效，要在 Agent 自己那边设置。
+ACP 的 `access` 只管 Agent 主动来问的操作。规范允许 Agent 不询问就执行，这种操作 `access` 拦不住，要用 Agent 自己的模式限制，比如 `command` 里写 `env INITIAL_AGENT_MODE=read-only …`。ACP Agent 在新开或接回的会话里列出可选模型（`models`）或模型、思考深度选项（`configOptions` 里 `category` 为 `model`、`thought_level` 的）时，桥接按 `model`、`effort` 选好再发提示词。切换模型时，Agent 如果返回了新的 `configOptions`，桥接就按新列表选思考深度，否则沿用原列表。写了它没列出的，这一轮报错并列出可选的，不拿别的模型跑。什么都不列出的 Agent 里这两项照旧不生效，`tier` 也不生效，要在 Agent 自己那边设置。
 
 场景模板据此选权限：早报用 `edit` 写本地文件，issue 用 `edit` 改代码并让固定脚本联网取正文，告警用 `read` 看代码和事件附带的调用栈。反馈处理、飞书摘要和邮件分诊用 `edit`，网站排查用 `read`；固定巡检、飞书读取和邮箱读取脚本负责联网，摘要与分诊 Agent 只读完整快照。`command` 和固定脚本以本机账号运行，不受 `access` 约束。
 

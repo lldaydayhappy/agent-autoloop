@@ -9,7 +9,7 @@
 // taken, or one without an adapter; a webhook's secret leaks into anything it returns; the owner's key opens the worker's
 // door; a page other than a card's exists; a card's link still answers or shows the card after its week, or sends you to a
 // command that doesn't work; a link opens when no channel takes links; a channel isn't told which matter a card is about,
-// so a task sent in one chat can't be answered in that chat.
+// so a task sent in one chat can't be answered in that chat; an empty or malformed choice selects an option.
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -348,6 +348,13 @@ test("a card's link is a plain page: it shows that card as words, runs nothing, 
   assert.equal((await form(path, "choice=9")).status, 400);
   assert.equal((await form(path, "text=")).status, 400);
   assert.match((await form(path, "choice=9")).text, /没有这个选项/, "a person is told in words, not JSON");
+  for (const fields of ["choice=", "choice=%20", "choice=+0", "choice=1e0", "choice=%2B0", "choice=00", "choice=abc"]) {
+    const response = await form(path, fields);
+    const { state, choice } = stored(id);
+    assert.equal(response.status, 400, `${fields} left the card ${state} with choice=${choice}`);
+    assert.match(response.text, /没有这个选项/);
+    assert.deepEqual([state, choice], ["open", null]);
+  }
   const yes = await form(path, "choice=1");
   assert.deepEqual([yes.status, yes.headers.get("location")], [303, path]);
   assert.deepEqual([stored(id).choice, stored(id).by], [1, "链接"]);
@@ -359,12 +366,14 @@ test("a card's link is a plain page: it shows that card as words, runs nothing, 
 });
 
 test("a card link focuses its first option when the agent recommends none", async () => {
-  const { path } = await linkFor(66, {
+  const { id, path } = await linkFor(66, {
     ask: [{ title: "没有推荐项", text: "选一个", options: ["甲", "乙"] }],
   });
   const page = await call(path);
   assert.match(page.text, /<button name="choice" value="0" autofocus>/);
   assert.equal(page.text.split("autofocus").length - 1, 1);
+  assert.equal((await form(path, "choice=0")).status, 303);
+  assert.equal(stored(id).choice, 0);
 });
 
 test("a card's link lasts a week: after that it neither answers nor shows the card", async () => {

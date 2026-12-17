@@ -112,7 +112,8 @@ async function cardAtLink(call: Call, linkToken: string) {
   }
   if (request.method === "GET") return new Response(cardPage(cardView(card, environment)), { headers: PAGE_HEADERS });
   const form = new URLSearchParams(await readText(request));
-  const choice = form.has("choice") && { choice: Number(form.get("choice")) };
+  const raw = form.get("choice");
+  const choice = raw !== null && { choice: /^(0|[1-9]\d*)$/.test(raw) ? Number(raw) : NaN };
   act(call, "answer", card.id, { ...choice, text: form.get("text") ?? undefined, by: "链接" });
   return new Response(null, { status: 303, headers: { location: call.url.pathname, ...NO_STORE } });
 }

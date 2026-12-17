@@ -8,7 +8,8 @@
 // session something else has open just now is taken for one the agent refused, so the work is done again in a new one.
 // A U+2028 or U+2029 in anything the agent says, which JSON leaves as it is, cuts the line and ends the turn.
 // With edit access, a link in the folder that goes nowhere, or through such a link, passes for a new file inside it, and
-// writing through it lands outside. A permission request that gives only the tool call's id is judged as if it had no kind;
+// writing through it lands outside. A malformed permission location crashes the bridge instead of being refused. A permission
+// request that gives only the tool call's id is judged as if it had no kind;
 // what an earlier message said of the call hides what this one says, or a field left empty wipes what was known. A thought
 // in the middle of a message loses its first half; a finished tool call between two messages with no id runs them together,
 // so a "没跑成" after it reads as work done; a line that can't be read, which an agent must not write, is passed over, so one
@@ -19,6 +20,7 @@
 // The model and thinking level the rule names are left unsaid to an agent that offers a choice of them, new session or
 // resumed, so the turn runs on the agent's default; or a name the agent doesn't offer runs the turn on another model
 // without a word, or says so only before a list of choices too long for a card, which shows the end of a reason.
+// Changing models can replace the thinking levels. Using the old list refuses a valid choice or silently skips it.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync, rmSync, mkdirSync, symlinkSync } from "node:fs";
@@ -46,16 +48,22 @@ if(m.method==='session/load'){if(m.params.sessionId!=='agent-session')return sen
 if(m.method==='session/prompt'){if(m.params.prompt[0].text==='中途断了'){update('tool_call','');process.exit(9);}update('agent_thought_chunk','思考');update('agent_message_chunk','中间消息');update('tool_call','');update('agent_message_chunk',m.params.prompt[0].text);send({id:m.id,result:{stopReason:'end_turn'}});}
 });`,
 );
-const bridged = (command: string[], resume: string | null, prompt = "完成了", access = "read") =>
+const bridged = (
+  command: string[],
+  resume: string | null,
+  prompt = "完成了",
+  access = "read",
+  choice: { model?: string; effort?: string } = {},
+) =>
   new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
     const child = spawn(
       process.execPath,
       [
         "--disable-warning=ExperimentalWarning",
         join(import.meta.dirname, "../plugins/acp/bridge.ts"),
-        JSON.stringify({ command, cwd: home, prompt, access, resume }),
+        JSON.stringify({ command, cwd: home, prompt, access, resume, ...choice }),
       ],
-      { stdio: ["ignore", "pipe", "pipe"] },
+      { stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
     );
     let out = "";
     let err = "";
@@ -430,6 +438,10 @@ test("ACP judges a permission on all that's been said of the tool call, the requ
     ["another call's kind", "read", [call("t", { kind: "read" })], { toolCallId: "other" }, "reject"],
     ["edit inside", "edit", [call("t", { kind: "edit", ...location(inside) })], { toolCallId: "t" }, "allow"],
     ["edit outside", "edit", [call("t", { kind: "edit", ...location(outside) })], { toolCallId: "t" }, "reject"],
+    ["locations not a list", "edit", [], { toolCallId: "t", kind: "edit", locations: location(inside) }, "reject"],
+    ["a null location", "edit", [], { toolCallId: "t", kind: "edit", locations: [null] }, "reject"],
+    ["a location without a path", "edit", [], { toolCallId: "t", kind: "edit", locations: [{}] }, "reject"],
+    ["a non-string path", "edit", [], { toolCallId: "t", kind: "edit", locations: [{ path: 7 }] }, "reject"],
     [
       "kind and place in two messages",
       "edit",
@@ -573,23 +585,7 @@ on['session/prompt'] = (m) => { note('prompt'); say('做完了'); send({ id: m.i
   const agent = acpAgent(home, "offering", offering);
   const go = async (resume: string | null, choice: { model?: string; effort?: string }) => {
     rmSync(chosen, { force: true });
-    const turn = { command: [process.execPath, agent], cwd: home, prompt: "做", access: "read", resume, ...choice };
-    const result = await new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
-      const child = spawn(
-        process.execPath,
-        [
-          "--disable-warning=ExperimentalWarning",
-          join(import.meta.dirname, "../plugins/acp/bridge.ts"),
-          JSON.stringify(turn),
-        ],
-        { stdio: ["ignore", "pipe", "pipe"] },
-      );
-      let out = "";
-      let err = "";
-      child.stdout.on("data", (b) => (out += b));
-      child.stderr.on("data", (b) => (err += b));
-      child.on("close", (code) => resolve({ code, out, err }));
-    });
+    const result = await bridged([process.execPath, agent], resume, "做", "read", choice);
     let notes: unknown[] = [];
     try {
       notes = readFileSync(chosen, "utf8")
@@ -624,4 +620,41 @@ on['session/prompt'] = (m) => { note('prompt'); say('做完了'); send({ id: m.i
   assert.match(acp.read(level.out, level.code, level.err).error!, /xhigh/);
   const silent = await launch("offering-nothing", "", null, "做");
   assert.equal(silent.code, 0, "an agent that offers no choice runs as before, whatever the rule names");
+});
+
+test("ACP picks the thinking level from the options returned by the model change", async () => {
+  const agent = acpAgent(
+    home,
+    "changing-options",
+    `
+const model = { id: 'model', category: 'model', options: [{ value: 'a' }, { value: 'b' }] };
+const level = (id, value) => ({ id, category: 'thought_level', options: [{ value }] });
+on['session/new'] = (m) => send({ id: m.id, result: {
+  sessionId: 'agent-session', configOptions: [model, level('old-level', 'low')]
+} });
+on['session/load'] = (m) => send({ id: m.id, result: { configOptions: [model] } });
+const chosen = [];
+on['session/set_config_option'] = (m) => {
+  chosen.push([m.params.configId, m.params.value]);
+  send({ id: m.id, result: { configOptions: [model, level('new-level', 'xhigh')] } });
+};
+on['session/prompt'] = (m) => {
+  say(JSON.stringify(chosen));
+  send({ id: m.id, result: { stopReason: 'end_turn' } });
+};`,
+  );
+  const run = (resume: string | null, effort: string) =>
+    bridged([process.execPath, agent], resume, "做", "read", { model: "b", effort });
+  for (const resume of [null, "agent-session"]) {
+    const result = await run(resume, "xhigh");
+    assert.equal(result.code, 0, result.err);
+    assert.deepEqual(JSON.parse(acp.read(result.out, result.code, result.err).text!), [
+      ["model", "b"],
+      ["new-level", "xhigh"],
+    ]);
+  }
+  const stale = await run(null, "low");
+  assert.notEqual(stale.code, 0);
+  assert.match(stale.err, /xhigh.*「low」/);
+  assert.equal(acp.read(stale.out, stale.code, stale.err).started, undefined);
 });

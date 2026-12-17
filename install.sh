@@ -5,6 +5,8 @@ PUBLISHED=https://github.com/KKKKhazix/agent-autoloop.git
 PUBLISHED_PATH=KKKKhazix/agent-autoloop
 REPO="${AGENT_AUTOLOOP_REPO:-$PUBLISHED}"
 ROOT="${AGENT_AUTOLOOP_HOME:-$HOME/.agent-autoloop}"
+# A relative symlink target would be resolved from the bin directory.
+case "$ROOT" in /*) ;; *) ROOT="$(pwd -P)/$ROOT" ;; esac
 APP="$ROOT/app"
 PROGRAM="$APP/bin/agent-autoloop.ts"
 

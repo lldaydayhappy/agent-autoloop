@@ -213,8 +213,9 @@ function justSeen({ now }: Draft, row?: Row) {
   return age >= 0 && age < SEEN_EVERY;
 }
 
-function createCard(draft: Draft, spec: Row) {
-  const [existing] = rows(draft.view, "cards", { key: spec.key, ...(!spec.once && { state: "open" }) }, 1, true);
+function createCard(draft: Draft, spec: Row, thread?: { rule: string; lane: string }) {
+  const match = { key: spec.key, ...thread, ...(!spec.once && { state: "open" }) };
+  const [existing] = rows(draft.view, "cards", match, 1, true);
   if (existing) return { card: existing.id, duplicate: true };
   const { once, run, options, fyi, quiet, ...fields } = spec;
   const stored = {
@@ -332,7 +333,9 @@ function cardFromReceipt(draft: Draft, run: Row, kind: string, card: Row) {
   const key = `thread:${run.rule}:${run.lane}:${name}`;
   // Closed as it's made, nothing open stops it coming again: a run trying again says it once.
   if (fyi && rows(draft.view, "cards", { key, run_id: run.id }, 1).length) return;
-  createCard(draft, { ...card, hops: hopsOf(draft, run), key, kind, fyi, quiet, ...threadOf(run), ...origin });
+  // Keep the stored key for existing cards. Colons can occur in any part, so compare the thread separately too.
+  const spec = { ...card, hops: hopsOf(draft, run), key, kind, fyi, quiet, ...threadOf(run), ...origin };
+  createCard(draft, spec, { rule: run.rule, lane: run.lane });
 }
 
 /** Notices what has gone quiet: a worker that stopped coming, a run its worker stopped mentioning. */
