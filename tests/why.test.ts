@@ -1,6 +1,7 @@
 // Failure modes: why dumps rules or JSON by default; related runs/events leak into the timeline; a question loses its
 // answer (however it was given — one of the offered options, or a sentence typed instead) or its continuation; receipt
-// actions disappear; retry uses the wrong rules version; --json changes the raw facts;
+// actions disappear or a child inherits its parent's receipt and a bogus retry;
+// retry uses the wrong rules version; --json changes the raw facts;
 // local time is replaced by UTC or a year, columns drift; a provisional session link is presented after the agent has supplied its real session; a look-again that came due and ran is shown as cancelled; a stop nobody saw finish is shown as stopped; a run stopped while waiting shows its last failure as why it ended; a receipt the hub refused part of is told as if all of it took effect.
 import assert from "node:assert/strict";
 import { rows } from "../kernel/evolve.ts";
@@ -227,4 +228,57 @@ test("why keeps another run's question text and options out of a run's timeline"
   assert.ok(next.includes("本人回答「选哪家仓库？」：东仓"), next);
   assert.ok(!next.includes("两家都是同一个供应商的直接仓。"), next);
   assert.ok(!next.includes("选项："), next);
+});
+test("why keeps a parent's receipt out of the run triggered by its event", async () => {
+  const rules = JSON.parse(rulesSaying("处理订单"));
+  rules.rules[0].emits.types.push("order.audit");
+  rules.rules.push({
+    name: "安排发货",
+    when: { source: "shop", types: ["order.done"] },
+    to: "helper",
+    cwd: "/tmp",
+    prompt: "安排发货",
+  });
+  writeFileSync(rulesFile, JSON.stringify(rules));
+  hub.reloadRules();
+  const at = Date.parse("2026-11-10T00:00:00Z");
+  hub.ingest("shop", { id: "stock", type: "order.created", subject: "order-101" }, at);
+  const first = hub.claimNext("mac-mini", "stock", at + 1000)!;
+  hub.finish(first.run, first.token, { outcome: "done", notice: [{ title: "缺货", text: "等待补货" }] }, at + 2000);
+  hub.ingest("shop", { id: "restocked", type: "order.created", subject: "order-101" }, at + 3000);
+  const parent = hub.claimNext("mac-mini", "parent", at + 4000)!;
+  hub.finish(
+    parent.run,
+    parent.token,
+    {
+      outcome: "done",
+      resolve: [{ card: parent.context.open.find((card) => card.title === "缺货")!.card, reason: "已补货" }],
+      later: [{ key: "stock", at: "2026-11-11T00:00:00Z", about: "PARENT-CHECK" }],
+      events: [
+        { id: "done-101", type: "order.done", subject: "order-101" },
+        { id: "audit-101", type: "order.audit", subject: "audit-101" },
+      ],
+    },
+    at + 5000,
+  );
+  const queuedRun = rows(hub.getView(), "runs", { rule: "安排发货", state: "queued" })[0]!;
+  const queued = await cli("why", String(queuedRun.id));
+  const child = hub.claimNext("mac-mini", "child", at + 6000)!;
+  const claimed = await cli("why", String(child.run));
+  hub.finish(child.run, child.token, { outcome: "failed", error: "发货超时" }, at + 7000);
+  const retry = hub.claimNext("mac-mini", "child-retry", at + 307000)!;
+  hub.finish(retry.run, retry.token, { outcome: "done", summary: "已发货" }, at + 308000);
+
+  const own = await cli("why", String(parent.run));
+  assert.match(own, /安排复查：PARENT-CHECK/);
+  assert.match(own, /发出事件：.*order\.done.*order-101/);
+  assert.match(own, /发出事件：.*order\.audit.*audit-101/);
+  assert.match(own, /结案：缺货；已补货/);
+  for (const beforeFinish of [queued, claimed]) {
+    assert.match(beforeFinish, /触发事件：.*order\.done.*order-101/);
+    assert.doesNotMatch(beforeFinish, /本次未完成|安排复查|PARENT-CHECK|发出事件|order\.audit|结案|缺货/);
+  }
+  const finished = await cli("why", String(child.run));
+  assert.match(finished, /本次未完成：发货超时；重试时间/);
+  assert.match(finished, /结束：已发货/);
 });

@@ -11,14 +11,16 @@
 // the poll asks GitHub one question at a time, so a change handed over waits behind twenty seconds of questions; without a
 // notify command, a check that fails while the handoff waits, or before the hub retries a refused round, is taken for one that
 // failed before the delivery was asked for and run again, or so is one failing before a handoff GitHub turned away at first
-// comes back; a long repository name makes a polled event's type too long, and the whole receipt is turned away.
+// comes back; a long repository name makes a polled event's type too long, and the whole receipt is turned away; waiters
+// that find a dead owner's merge lock at the same moment each remove the lock another has just taken, so two merge at once.
 // Nothing here reaches GitHub: `gh` is a stand-in first on PATH, and the Git remote is a local folder.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { waitLive } from "../plugins/delivery/delivery.ts";
 import { createIO, github, isGitHubHiccup, pages, type DeliveryOptions } from "../plugins/delivery/github.ts";
 import { poll } from "../plugins/delivery/poll.ts";
@@ -893,6 +895,64 @@ test("ETag 304 responses reuse cached bodies and merge lock serializes callers w
   assert.equal(trace[0].slice(0, 1), trace[1].slice(0, 1));
   assert.equal(trace[2].slice(0, 1), trace[3].slice(0, 1));
   assert.notEqual(trace[0].slice(0, 1), trace[2].slice(0, 1));
+});
+
+test("a merge lock owner cannot release a replacement lock", async () => {
+  const { createMergeLock } = await import("../plugins/delivery/merge-lock.ts");
+  const lockRoot = join(root, "replacement-lock");
+  const lockDir = join(lockRoot, "example--app.lock");
+  const ownerFile = join(lockDir, "owner.json");
+  const lock = createMergeLock("example/app", lockRoot);
+
+  await lock(async () => {
+    const owner = JSON.parse(readFileSync(ownerFile, "utf8"));
+    assert.equal(typeof owner.token, "string");
+    rmSync(lockDir, { recursive: true });
+    mkdirSync(lockDir);
+    writeFileSync(ownerFile, JSON.stringify({ pid: process.pid, at: Date.now(), token: "replacement" }));
+  });
+
+  assert.equal(JSON.parse(readFileSync(ownerFile, "utf8")).token, "replacement");
+  rmSync(lockDir, { recursive: true });
+});
+
+test("waiters that find a dead owner's merge lock at the same moment still take it one at a time", async () => {
+  const lockRoot = join(root, "contended-lock");
+  const staleDir = join(lockRoot, "example--app.lock");
+  mkdirSync(staleDir, { recursive: true });
+  writeFileSync(join(staleDir, "owner.json"), JSON.stringify({ pid: 99999999, at: Date.now() }));
+  const trace = join(root, "contended-trace.txt");
+  writeFileSync(trace, "");
+  const waiter = join(root, "contended-waiter.mjs");
+  writeFileSync(
+    waiter,
+    `import { appendFileSync } from "node:fs";
+const [lib, lockRoot, trace, start] = process.argv.slice(2);
+const { createMergeLock } = await import(lib);
+const lock = createMergeLock("example/app", lockRoot);
+while (Date.now() < Number(start)) {}
+await lock(async () => {
+  appendFileSync(trace, "in\\n");
+  await new Promise((done) => setTimeout(done, 30));
+  appendFileSync(trace, "out\\n");
+});
+`,
+  );
+  const lib = pathToFileURL(join(import.meta.dirname, "../plugins/delivery/merge-lock.ts")).href;
+  const start = String(Date.now() + 1500);
+  const exits = await Promise.all(
+    Array.from(
+      { length: 8 },
+      () =>
+        new Promise<number | null>((done) =>
+          spawn(process.execPath, ["--disable-warning=ExperimentalWarning", waiter, lib, lockRoot, trace, start], {
+            stdio: "inherit",
+          }).on("exit", done),
+        ),
+    ),
+  );
+  assert.deepEqual(exits, Array(8).fill(0));
+  assert.equal(readFileSync(trace, "utf8"), "in\nout\n".repeat(8));
 });
 
 test("github and pages handle real gh api exit code 1 with HTTP 304 Not Modified from cache", async () => {

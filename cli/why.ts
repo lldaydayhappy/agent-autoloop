@@ -87,7 +87,13 @@ export function formatWhy(id: number, facts: Fact[]) {
   for (const fact of facts) {
     if (fact.type === "rules" && versions.has(fact.seq)) add(fact.at, `规则版本 #${fact.seq}`);
     const changes = new Map(fact.changes.map((change) => [`${change.table}:${change.key}`, change]));
-    const receipt = fact.type === "finish" && Boolean(changes.get(`runs:${id}`)?.row);
+    const runChange = changes.get(`runs:${id}`)?.row;
+    const prevRun = previous.get(`runs:${id}`);
+    const receipt =
+      fact.type === "finish" &&
+      runChange != null &&
+      prevRun?.issued != null &&
+      runChange.last_issued === prevRun.issued;
     for (const [changed, { table, key, row }] of changes) {
       const before = previous.get(changed);
       if (table === "events" && row && !before && events.has(row.id)) {

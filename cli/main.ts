@@ -1,7 +1,17 @@
 // The command line: what a person, or their Agent, types.
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir, hostname } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -984,9 +994,21 @@ function addPlugin(args: string[]) {
     .toLowerCase();
   if (!/^[a-z][a-z0-9-]*$/.test(name))
     fail(`插件名字「${name}」不能用：只能用小写字母、数字和 -，规则里的 use 也写这个名字`);
-  mkdirSync(path.join(HOME, "plugins"), { recursive: true });
-  const clone = spawnSync("git", ["clone", "--", url, path.join(HOME, "plugins", name)], { stdio: "inherit" });
-  if (clone.status !== 0) fail("安装失败。");
+  const plugins = path.join(HOME, "plugins");
+  const installed = path.join(plugins, name);
+  // Keep this bounded and short: Git for Windows still encounters MAX_PATH while copying hooks.
+  const staging = path.join(HOME, `.p-${randomUUID().replaceAll("-", "").slice(0, 16)}`);
+  // The clone no longer lands on an installed plugin, so Git can't say that one is in the way: say it before cloning.
+  if (existsSync(installed)) fail(`插件「${name}」已经装在 ${installed}；要重装，先删掉这个文件夹。`);
+  mkdirSync(plugins, { recursive: true });
+  try {
+    const clone = spawnSync("git", ["clone", "--", url, staging], { stdio: "inherit" });
+    if (clone.status !== 0) throw new Error("clone failed");
+    renameSync(staging, installed);
+  } catch {
+    rmSync(staging, { recursive: true, force: true });
+    fail("安装失败。");
+  }
   console.log(`已安装 ${name}。`);
 }
 
