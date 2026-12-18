@@ -74,13 +74,17 @@ if (import.meta.main) {
   const repos = dispatch ? rest : [first];
   if (!repos.length) throw new Error("请指定至少一个 owner/name 仓库");
   const results = await Promise.allSettled(repos.map((repo) => poll(repo, dispatch)));
-  const events = results
-    .flatMap((result, index) => {
-      if (result.status === "fulfilled") return result.value;
-      if (!dispatch) throw result.reason;
-      console.error(`${repos[index]} 的交付标签暂时读不到，下轮再查`);
-      return [];
-    })
-    .slice(0, 100);
+  const lists = results.map((result, index) => {
+    if (result.status === "fulfilled") return result.value;
+    if (!dispatch) throw result.reason;
+    console.error(`${repos[index]} 的交付标签暂时读不到，下轮再查`);
+    return [];
+  });
+  // A receipt takes 100 events. The repositories take turns, so however much one has waiting, the others still get in;
+  // within one, the oldest go first and the rest come as those are dealt with.
+  const events: (typeof lists)[number] = [];
+  for (let turn = 0; events.length < 100 && lists.some((list) => turn < list.length); turn++) {
+    for (const list of lists) if (turn < list.length && events.length < 100) events.push(list[turn]);
+  }
   console.log(`看过了，${events.length} 件待处理\n\`\`\`agent-autoloop\n${JSON.stringify({ events })}\n\`\`\``);
 }

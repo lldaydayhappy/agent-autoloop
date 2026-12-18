@@ -156,15 +156,25 @@ function runView(run: Row, all: Reads["all"], tags: string[]) {
   };
 }
 
-export function ruleHistory(all: Reads["all"], rules: Rules, rule: string, before?: number) {
+export function runHistory(all: Reads["all"], rules: Rules, rule?: string, before?: number) {
   const limit = 20;
-  const rows = all<Row>(
-    `SELECT * FROM runs WHERE rule = ? AND state NOT IN ('queued', 'claimed') ${before === undefined ? "" : "AND id < ?"}
-     ORDER BY id DESC LIMIT ?`,
-    before === undefined ? [rule, limit + 1] : [rule, before, limit + 1],
-  );
+  const clauses = ["state NOT IN ('queued', 'claimed')"];
+  const params: SQLInputValue[] = [];
+  if (rule !== undefined) {
+    clauses.unshift("rule = ?");
+    params.push(rule);
+  }
+  if (before !== undefined) {
+    clauses.push("id < ?");
+    params.push(before);
+  }
+  const rows = all<Row>(`SELECT * FROM runs WHERE ${clauses.join(" AND ")} ORDER BY id DESC LIMIT ?`, [
+    ...params,
+    limit + 1,
+  ]);
+  const tags = tagsOf(rules);
   return {
-    runs: rows.slice(0, limit).map((run) => runView(run, all, tagsOf(rules)(rule))),
+    runs: rows.slice(0, limit).map((run) => runView(run, all, tags(run.rule))),
     nextBefore: rows.length > limit ? rows[limit - 1].id : null,
   };
 }

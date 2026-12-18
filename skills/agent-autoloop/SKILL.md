@@ -214,7 +214,7 @@ gh api repos/owner/app/statuses/<完整提交编号> -f context=delivery-agent/<
 - `--progress-command /绝对路径/程序` 从标准输入收一条阶段快照，包括 `repo`、`number`、`head`、`phase`、`at`，已知时带 `merge`、`ship`、`detail`。展示失败不影响 GitHub 回执。
 - `--notify-command /绝对路径/程序` 从标准输入收 `{ "key": "…", "text": "…" }`。程序用 `key` 去重，在成功接收后返回零。这个模式下退回时流程给改动打上 `deliver-attended`，表示等交付的 Agent 接手：盯着的 Agent 读到结果、重新交付或推了新提交都算接手；退回半小时仍无人接手才把退回交给该程序通知负责人。`ask-owner` 也交给该程序转告；这个模式用中台复查每分钟重试暂时的 GitHub 或执行错误。
 
-对应的轮询命令用 `poll.ts --dispatch owner/app owner/another`。规则按 `delivery.owner.app.pr`、`delivery.owner.app.issue` 和 `delivery.owner.app.unacknowledged` 路由给固定的仓库，其中最后一种在退回半小时仍无人接手时触发。中间的 `owner.app` 是小写的仓库全名；哪种事件的类型会超过协议的 64 个字符，就只把这种事件里的这一段截短，末尾接 `-` 和整段 SHA-256 的前 8 位，让类型正好 64 个字符（全名超过 40 个字符时 `unacknowledged` 先截短，超过 49、52 个字符时 `issue`、`pr` 也截短）。放得下的照原样。同组设置 `parallel` 控制总体并发，每个项目规则可按需设置 `maxActive`（如 1 到 3）；同仓库多个 PR 的审查、首次检查和发布跟踪会并行执行，只有最终同步与合并阶段按仓库串行加锁。
+对应的轮询命令用 `poll.ts --dispatch owner/app owner/another`，每轮最多交回 100 个事件：超过时各仓库轮流出，前面的仓库积压再多也挡不住后面的；同一仓库先交最早的，其余等前面的处理掉再进来。规则按 `delivery.owner.app.pr`、`delivery.owner.app.issue` 和 `delivery.owner.app.unacknowledged` 路由给固定的仓库，其中最后一种在退回半小时仍无人接手时触发。中间的 `owner.app` 是小写的仓库全名；哪种事件的类型会超过协议的 64 个字符，就只把这种事件里的这一段截短，末尾接 `-` 和整段 SHA-256 的前 8 位，让类型正好 64 个字符（全名超过 40 个字符时 `unacknowledged` 先截短，超过 49、52 个字符时 `issue`、`pr` 也截短）。放得下的照原样。同组设置 `parallel` 控制总体并发，每个项目规则可按需设置 `maxActive`（如 1 到 3）；同仓库多个 PR 的审查、首次检查和发布跟踪会并行执行，只有最终同步与合并阶段按仓库串行加锁。
 
 中台停机时，可以在原接单机器上先确认同一项目的交付已停稳，再用可信安装目录的 `node plugins/delivery/run.ts owner/app --pr 123` 加原规则中的审查和合并参数，处理已打 `deliver` 的 PR。它直接读 GitHub 当前状态并使用相同检查。中台不可达时省略通知和看板命令。手动交付期间保持自动派单暂停，完毕后再恢复接单。
 

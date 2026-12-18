@@ -55,10 +55,12 @@ export function hubClient(url: string, key: string, { signal }: { signal?: Abort
     why: (id: number) => call("GET", `/v1/runs/${id}/why`),
     removeKey: (kind: string, name: string) =>
       call("DELETE", `/v1/keys/${encodeURIComponent(kind)}/${encodeURIComponent(name)}`),
-    ruleRuns: (rule: string, before?: number) => {
-      const query = new URLSearchParams({ rule });
+    ruleRuns: (rule?: string, before?: number) => {
+      const query = new URLSearchParams();
+      if (rule !== undefined) query.set("rule", rule);
       if (before !== undefined) query.set("before", String(before));
-      return call("GET", `/v1/runs?${query}`);
+      const suffix = query.size ? `?${query}` : "";
+      return call("GET", `/v1/runs${suffix}`);
     },
     state: (before?: number) => call("GET", before === undefined ? "/v1/state" : `/v1/state?before=${before}`),
     cancel: (run: number) => call("POST", `/v1/runs/${run}/cancel`, { body: {} }),

@@ -8,8 +8,9 @@
 // session something else has open just now is taken for one the agent refused, so the work is done again in a new one.
 // A U+2028 or U+2029 in anything the agent says, which JSON leaves as it is, cuts the line and ends the turn.
 // With edit access, a link in the folder that goes nowhere, or through such a link, passes for a new file inside it, and
-// writing through it lands outside. A malformed permission location crashes the bridge instead of being refused. A permission
-// request that gives only the tool call's id is judged as if it had no kind;
+// writing through it lands outside. A malformed permission location crashes the bridge instead of being refused. Malformed
+// permission options crash the bridge or select an option without a usable id. A permission request that gives only the
+// tool call's id is judged as if it had no kind;
 // what an earlier message said of the call hides what this one says, or a field left empty wipes what was known. A thought
 // in the middle of a message loses its first half; a finished tool call between two messages with no id runs them together,
 // so a "没跑成" after it reads as work done; a line that can't be read, which an agent must not write, is passed over, so one
@@ -376,6 +377,26 @@ test("ACP chooses only a one-time permission and respects structured kinds and r
   }
   assert.equal(ask("edit", { kind: "other" }).optionId, "no");
   assert.equal(ask("full", { kind: "other" }).optionId, "once");
+});
+
+test("ACP cancels a permission request whose options are malformed", () => {
+  const valid = { optionId: "once", kind: "allow_once" };
+  const malformed = [
+    undefined,
+    {},
+    "allow_once",
+    [null],
+    [{ kind: "allow_once" }],
+    [{ optionId: "once" }],
+    [{ optionId: 1, kind: "allow_once" }],
+    [{ optionId: "once", kind: 1 }],
+    [valid, null],
+  ];
+  for (const options of malformed) {
+    assert.deepEqual(permission({ access: "full", cwd: home } as any, { options, toolCall: { kind: "execute" } }), {
+      outcome: "cancelled",
+    });
+  }
 });
 
 test("ACP doesn't take a link that goes nowhere for a new file in the folder", (t) => {

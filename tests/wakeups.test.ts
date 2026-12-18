@@ -147,7 +147,7 @@ test("paging attributes failures once per run and distinguishes reported zero fr
   });
   const cursors: (number | undefined)[] = [];
   const pages = {
-    ruleRuns: async (_rule: string, before?: number) => {
+    ruleRuns: async (_rule?: string, before?: number) => {
       cursors.push(before);
       return before
         ? { runs: [run(2, { input: 0, output: 0, cached: 0 }), run(1, null)], nextBefore: null }

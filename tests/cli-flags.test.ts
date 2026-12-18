@@ -3,7 +3,8 @@
 // again; `update --help` and `uninstall --yes --help` ran the real update or uninstall; boolean flags before positional
 // words swallowed the words, `--flag=value` was rejected, and `--yes=false` counted as `--yes`; a value-taking flag without
 // its value was silently ignored, and any other command went ahead without what a flag it doesn't read had asked for; a
-// result given to `resolve` must not be taken for flags. All found here by
+// result given to `resolve` must not be taken for flags. Numeric conversion must not turn a typo into a valid
+// card number or option and send the wrong decision to the hub. All found here by
 // running the real program in a home of its own and looking at what it wrote. Nothing is installed, updated or uninstalled,
 // no service is touched and no Agent is called.
 import assert from "node:assert/strict";
@@ -257,6 +258,39 @@ for (const command of EVERY_OTHER_COMMAND) {
     assert.equal(existsSync(join(asked.home, "config.json")), false);
   });
 }
+
+test("answer and resolve reject malformed card numbers before contacting the hub", async () => {
+  for (const args of [
+    ["answer", "1e2", "1"],
+    ["resolve", "0x10", "done"],
+    ["answer", "9007199254740993", "2"],
+    ["resolve", "01", "done"],
+  ]) {
+    const ran = await run(args);
+    assert.equal(ran.code, 1, args.join(" "));
+    assert.match(ran.stderr, new RegExp(`用法：agent-autoloop ${args[0]}`), args.join(" "));
+  }
+});
+
+test("answer rejects malformed option numbers before contacting the hub", async () => {
+  for (const option of ["1e0", "0x2", "01", "0", "1.5", "", " 1", "9007199254740993"]) {
+    const ran = await run(["answer", "1", option]);
+    assert.equal(ran.code, 1, option);
+    assert.match(ran.stderr, /用法：agent-autoloop answer/, option);
+  }
+});
+
+test("valid card commands still reach the configuration check", async () => {
+  for (const args of [
+    ["answer", "1", "2"],
+    ["answer", "1"],
+    ["answer", "1", "--text", "另一个想法"],
+    ["resolve", "1", "done"],
+  ]) {
+    const ran = await run(args);
+    assert.match(ran.stderr, /先运行 agent-autoloop init/, args.join(" "));
+  }
+});
 
 test("resolve takes a result in someone's own words, dashes and all", async () => {
   for (const args of [

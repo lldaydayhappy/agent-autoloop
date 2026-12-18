@@ -76,12 +76,12 @@ test("a newer hub answers one rule's runs in one request, an older one pages, an
   const { page } = hub(100);
   const newer = {
     state: page,
-    ruleRuns: async (rule: string, before?: number) => {
+    ruleRuns: async (rule?: string, before?: number) => {
       const older = ids(40, 1).filter((id) => id % 7 === 0 && (before === undefined || id < before));
       return {
         now,
         timezone: "Asia/Shanghai",
-        runs: older.slice(0, 3).map((id) => run(id, rule)),
+        runs: older.slice(0, 3).map((id) => run(id, rule!)),
         hasMore: older.length > 3,
         nextBefore: older.length > 3 ? older[2] : null,
       };
@@ -122,6 +122,43 @@ test("a newer hub answers one rule's runs in one request, an older one pages, an
     ),
     { status: 500 },
   );
+});
+
+test("a newer hub answers runs across rules in one request", async () => {
+  const asked: { rule?: string; before?: number }[] = [];
+  const newer = {
+    state: async () => {
+      throw new Error("the full state endpoint must not be read");
+    },
+    ruleRuns: async (rule?: string, before?: number) => {
+      asked.push({ rule, before });
+      return { now, timezone: "Asia/Shanghai", runs: [run(9, "A"), run(8, "B")], nextBefore: 8 };
+    },
+  };
+  const found = await readRuns(newer, undefined, 10);
+  assert.deepEqual(
+    found.runs.map((one: any) => one.id),
+    [9, 8],
+  );
+  assert.equal(found.more, 8);
+  assert.deepEqual(asked, [{ rule: undefined, before: 10 }]);
+});
+
+test("a hub that still needs a rule name is paged through state when none is given; a named rule's refusal is reported", async () => {
+  const { page, asked } = hub(100);
+  const needsRule = {
+    state: page,
+    ruleRuns: async () => {
+      throw new HubError(400, "缺规则名");
+    },
+  };
+  const found = await readRuns(needsRule, undefined, 50);
+  assert.deepEqual(
+    found.runs.map((one: any) => one.id),
+    ids(49, 30),
+  );
+  assert.deepEqual(asked, [50]);
+  await assert.rejects(readRuns(needsRule, "B", 50), { status: 400 });
 });
 
 test("--before starts the list there", async () => {

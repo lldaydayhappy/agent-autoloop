@@ -63,7 +63,7 @@ Agent 结束了这一轮，问了你一个问题。它现在不占进程、不�
 答完运行 agent-autoloop status，能看到它接着把活干完。
 ```
 
-交互终端里直接输入数字回车；非交互终端运行 `agent-autoloop answer 1 2` 选择“绿色”。再跑 `agent-autoloop status`，就能看到它接上刚才的会话并显示“你选了绿色，试跑通过”，还有今天和最近 7 天的轮数、Token 和费用（[统计口径](skills/agent-autoloop/SKILL.md#看情况回答)）。
+交互终端里直接输入数字回车；非交互终端运行 `agent-autoloop answer 1 2` 选择“绿色”。`answer` 和 `resolve` 的卡片编号及 `answer` 的选项序号都按显示的十进制正整数填写，不加前导零。再跑 `agent-autoloop status`，就能看到它接上刚才的会话并显示“你选了绿色，试跑通过”，还有今天和最近 7 天的轮数、Token 和费用（[统计口径](skills/agent-autoloop/SKILL.md#看情况回答)）。
 
 ## 一件事怎么转起来
 

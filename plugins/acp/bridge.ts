@@ -48,7 +48,15 @@ export function permission(turn: Pick<Turn, "access" | "cwd">, params: any) {
     tool.locations.length > 0 &&
     tool.locations.every(inside);
   const allowed = turn.access === "full" || tool.kind === "read" || tool.kind === "search" || editsInside;
-  const option = params.options?.find((option: any) => option.kind === (allowed ? "allow_once" : "reject_once"));
+  const options = params.options;
+  const valid =
+    Array.isArray(options) &&
+    options.every(
+      (option: any) =>
+        option && typeof option === "object" && typeof option.kind === "string" && typeof option.optionId === "string",
+    );
+  if (!valid) return { outcome: "cancelled" };
+  const option = options.find((option: any) => option.kind === (allowed ? "allow_once" : "reject_once"));
   return option ? { outcome: "selected", optionId: option.optionId } : { outcome: "cancelled" };
 }
 

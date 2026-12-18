@@ -11,7 +11,8 @@
 // Machine-readable hub results are missing from structuredContent or disagree with the JSON kept for text-only clients;
 // an array result is advertised as a 2025-11-25 structured object and strict clients reject it.
 // Cancelling a tool call leaves its HTTP request running or sends a late response; unknown, malformed or completed
-// cancellation notifications disturb other calls.
+// cancellation notifications disturb other calls. Reusing an in-flight request id runs the same tool twice, sends two
+// answers, and leaves cancellation pointing at only the later call.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -278,7 +279,7 @@ test("status goes back a page of runs when given before; runs lists finished run
     const paged = (await mcp.answered(4)).result;
     assert.equal(paged.isError, undefined);
     assert.deepEqual(JSON.parse(paged.content[0].text), { runs: [finished], before: null });
-    assert.deepEqual(urls, ["/v1/state?before=41", "/v1/runs?rule=%E5%B7%A1%E6%A3%80&before=41", "/v1/state"]);
+    assert.deepEqual(urls, ["/v1/state?before=41", "/v1/runs?rule=%E5%B7%A1%E6%A3%80&before=41", "/v1/runs"]);
   } finally {
     await mcp.close();
   }
@@ -320,6 +321,48 @@ test("a slow tool call holds up neither a ping nor another call, and is still an
     assert.match((await mcp.answered(2)).result.content[0].text, /v1\/state/);
     await mcp.closed;
     assert.equal(mcp.child.exitCode, 0);
+  } finally {
+    release();
+    await mcp.close();
+  }
+});
+
+test("a duplicate in-flight request id runs once, then can be reused after completion", async () => {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let calls = 0;
+  let started!: () => void;
+  const firstStarted = new Promise<void>((resolve) => (started = resolve));
+  const mcp = await connect(async (_req, res) => {
+    const call = ++calls;
+    if (call === 1) {
+      started();
+      await held;
+    }
+    res.end(JSON.stringify({ call }));
+  });
+  try {
+    const request = { id: 2, method: "tools/call", params: { name: "status", arguments: {} } };
+    mcp.send(request);
+    await firstStarted;
+    mcp.send(request);
+    mcp.send({ id: 3, method: "ping" });
+    assert.deepEqual((await mcp.answered(3)).result, {});
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(calls, 1, "the duplicate did not reach the hub");
+
+    release();
+    assert.equal((await mcp.answered(2)).result.structuredContent.call, 1);
+    assert.equal(mcp.answers().filter((answer) => answer.id === 2).length, 1, "the request has one answer");
+
+    mcp.send(request);
+    const end = Date.now() + 5_000;
+    while (mcp.answers().filter((answer) => answer.id === 2).length < 2) {
+      if (Date.now() > end) assert.fail("the completed request id could not be reused");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(calls, 2);
+    assert.equal(mcp.answers().filter((answer) => answer.id === 2)[1].result.structuredContent.call, 2);
   } finally {
     release();
     await mcp.close();

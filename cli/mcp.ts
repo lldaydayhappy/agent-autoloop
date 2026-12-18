@@ -194,6 +194,7 @@ export async function mcp() {
     else if (method === "tools/list") reply(id, { result: { tools } });
     // Each answers by itself, however long it takes: a client's ping has to get through meanwhile.
     else if (method === "tools/call") {
+      if (pending.has(id)) return;
       const controller = new AbortController();
       pending.set(id, controller);
       void answerCall(id, params, controller.signal).finally(() => {

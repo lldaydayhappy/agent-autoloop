@@ -17,7 +17,7 @@ export type Services = {
   /** What a pause has kept from a rule since it began and nothing has made up yet, newest first: how many, and the
    * latest of them, or all of them. */
   skipped(rule: string, since: string, everything?: boolean): { count: number; events: Row[] };
-  ruleRuns(rule: string, before?: number): { runs: Row[]; nextBefore: number | null };
+  ruleRuns(rule?: string, before?: number): { runs: Row[]; nextBefore: number | null };
   why(id: number): unknown;
   card(token: string): Row | undefined;
   wait(until: number, signal: AbortSignal): Promise<void>;
@@ -329,8 +329,9 @@ async function route(call: Call): Promise<Response> {
   if (method === "POST" && ruleControl) return control(call, ruleControl[1], ruleControl[2]);
   if (method === "GET" && path === "/v1/runs") {
     requireKey(call, "owner");
-    const rule = call.url.searchParams.get("rule");
-    if (!rule) throw new InputError("缺规则名");
+    const named = call.url.searchParams.get("rule");
+    if (named === "") throw new InputError("缺规则名");
+    const rule = named ?? undefined;
     const before = call.url.searchParams.get("before");
     if (before !== null && (!POSITIVE_ID.test(before) || !Number.isSafeInteger(Number(before))))
       throw new InputError("编号不正确");

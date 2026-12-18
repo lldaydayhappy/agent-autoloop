@@ -5,7 +5,7 @@ import { basename, dirname } from "node:path";
 import { RULES_FILE } from "./home.ts";
 import { loadPlugin } from "./plugins.ts";
 import * as hub from "./runtime.ts";
-import { AuthError, NotFound } from "../kernel/errors.ts";
+import { AuthError, InputError, NotFound } from "../kernel/errors.ts";
 import { createHandler } from "../kernel/http.ts";
 
 /** Past this setTimeout fires at once. */
@@ -64,7 +64,10 @@ async function adaptWebhook(source: string, headers: Headers, body: string) {
   let events: unknown;
   try {
     events = translate({ headers: Object.fromEntries(headers), body, secret });
-  } catch {
+  } catch (error) {
+    // Throwing is how an adapter refuses a request, whatever it says. Only a body it couldn't parse, which it can tell
+    // after checking the signature, is the sender's mistake rather than a refusal.
+    if (error instanceof SyntaxError) throw new InputError("Webhook 不是 JSON");
     throw new AuthError("验签没过");
   }
   if (!Array.isArray(events)) {

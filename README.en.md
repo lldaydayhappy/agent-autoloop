@@ -65,7 +65,7 @@ Answer: agent-autoloop answer 1 <number>
 After you answer, run agent-autoloop status to see it pick the work back up and finish.
 ```
 
-In an interactive terminal, just type the option number. In a non-interactive terminal, run `agent-autoloop answer 1 2` to pick green. Then `agent-autoloop status` shows that the agent resumed its conversation and finished, along with rounds, tokens, and cost for today and the past seven days ([how they are counted](skills/agent-autoloop/SKILL.md#看情况回答)).
+In an interactive terminal, just type the option number. In a non-interactive terminal, run `agent-autoloop answer 1 2` to pick green. For `answer` and `resolve`, enter the card number and any option number as shown, using positive decimal integers without leading zeros. Then `agent-autoloop status` shows that the agent resumed its conversation and finished, along with rounds, tokens, and cost for today and the past seven days ([how they are counted](skills/agent-autoloop/SKILL.md#看情况回答)).
 
 ## How a piece of work flows
 

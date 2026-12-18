@@ -581,7 +581,7 @@ async function status(named: Flags) {
 async function runs(args: string[]) {
   const { named, rest } = flags(args);
   if (rest.length > 1 || named.before === true) return fail(RUNS_USAGE);
-  const before = named.before === undefined ? undefined : runOf(named.before, RUNS_USAGE);
+  const before = named.before === undefined ? undefined : positiveInteger(named.before, RUNS_USAGE);
   const owner = ownerClient();
   const { readRuns, runsText } = await import("./runs.ts");
   const found = await readRuns(owner, rest[0], before);
@@ -593,7 +593,7 @@ async function runs(args: string[]) {
 async function wakeups(args: string[]) {
   const { named, rest } = flags(args);
   if (rest.length > 1 || named.limit === true) return fail(TAKES.wakeups.usage);
-  const limit = named.limit === undefined ? 100 : runOf(named.limit, TAKES.wakeups.usage);
+  const limit = named.limit === undefined ? 100 : positiveInteger(named.limit, TAKES.wakeups.usage);
   const { wakeupReport, wakeupText } = await import("./wakeups.ts");
   const report = await wakeupReport(ownerClient(), rest[0], limit);
   console.log(named.json ? JSON.stringify(report, null, 2) : wakeupText(report));
@@ -601,11 +601,11 @@ async function wakeups(args: string[]) {
 
 async function answer(args: string[]) {
   const { named, rest } = flags(args);
-  const card = Number(rest[0]);
-  if (!Number.isInteger(card) || card < 1) return fail(TAKES.answer.usage);
+  const card = positiveInteger(rest[0], TAKES.answer.usage);
+  const choice = rest[1] === undefined ? undefined : positiveInteger(rest[1], TAKES.answer.usage) - 1;
   const words = text(named.text);
   const done = await ownerClient().answer(card, {
-    ...(rest[1] !== undefined && { choice: Number(rest[1]) - 1 }),
+    ...(choice !== undefined && { choice }),
     ...(words && { text: words }),
   });
   console.log(
@@ -619,8 +619,8 @@ async function answer(args: string[]) {
 
 async function resolve(args: string[]) {
   const [id, ...words] = args;
-  const card = Number(id);
-  if (!Number.isInteger(card) || card < 1 || !words.length) return fail(TAKES.resolve.usage);
+  const card = positiveInteger(id, TAKES.resolve.usage);
+  if (!words.length) return fail(TAKES.resolve.usage);
   const { changed } = await ownerClient().resolve(card, words.join(" "));
   console.log(changed ? "结案了。" : "这张卡片已经处理过了，这次没有改动。");
 }
@@ -898,8 +898,8 @@ async function ask(args: string[]) {
   console.log(answer.duplicate ? "同一件事还在等你回答，这次没再问。" : "问了。");
 }
 
-/** A run is named by its number; anything else would reach the hub as /v1/runs/NaN and come back as "没有这个地址". */
-function runOf(word: string | undefined, usage: string) {
+/** Only decimal digits as printed by the CLI. Number alone accepts exponents and can round an ID to another one. */
+function positiveInteger(word: string | undefined, usage: string) {
   const id = Number(word);
   if (word === undefined || !/^[1-9][0-9]*$/.test(word) || !Number.isSafeInteger(id)) return fail(usage);
   return id;
@@ -908,7 +908,7 @@ function runOf(word: string | undefined, usage: string) {
 async function why(args: string[]) {
   const { named, rest } = flags(args);
   if (rest.length !== 1) return fail(TAKES.why.usage);
-  const id = runOf(rest[0], TAKES.why.usage);
+  const id = positiveInteger(rest[0], TAKES.why.usage);
   const facts = await ownerClient().why(id);
   if (named.json !== undefined) return console.log(JSON.stringify(facts, null, 2));
   const { formatWhy } = await import("./why.ts");
@@ -924,7 +924,7 @@ async function checkConformance(args: string[]) {
 }
 
 async function stop(args: string[]) {
-  const id = runOf(args[0], "用法：agent-autoloop stop <第几轮>");
+  const id = positiveInteger(args[0], "用法：agent-autoloop stop <第几轮>");
   await ownerClient().cancel(id);
   // One that's running may still finish and hand its work in: starting it over is for once it has stopped.
   console.log(
