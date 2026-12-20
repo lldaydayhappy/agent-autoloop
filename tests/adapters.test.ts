@@ -300,6 +300,11 @@ test("Claude Code: a receipt it wrote isn't lost when a background task calls it
     assert.equal(handed.result.later, undefined);
     assert.equal(handed.result.summary, "已取消");
   }
+  // A single turn can both schedule a check and start cancelling it before the callback.
+  const corrected = stream(init, said(earlier.result + "\n" + unclosed), init, said("done"));
+  const correction = resultFrom(readMessage(claude.read(corrected, 0, "").text!), {});
+  assert.match(correction.problem ?? "", /没有结尾/);
+  assert.deepEqual(correction.result, { outcome: "done", summary: "done" });
   const ordinary = stream(init, earlier, init, said('状态\n```json\n{"count":1}\n```'), init, said("完成"));
   assert.deepEqual(readMessage(claude.read(ordinary, 0, "").text!).receipt, readMessage(earlier.result).receipt);
 });

@@ -3,8 +3,9 @@
 // couldn't work, or that there was nothing to do, is taken as work done; a heading or a receipt ends up in the summary; a
 // receipt that doesn't parse, has unknown fields or breaks the protocol's limits is applied rather than sent back to be
 // rewritten; the receipt isn't found when the message says something after it, or a code block of another kind is taken for
-// one; a code fence inside one of the receipt's strings cuts it short; a receipt within every limit of its own but
-// bigger as a whole than the hub takes in one request is handed in, refused and lost instead of sent back to be rewritten; a result longer than the hub takes is sent as it
+// one; an unfinished correction silently leaves the earlier receipt in force; a code fence inside one of the receipt's
+// strings cuts it short; a receipt within every limit of its own but bigger as a whole than the hub takes in one request
+// is handed in, refused and lost instead of sent back to be rewritten; a result longer than the hub takes is sent as it
 // is, or is cut through the middle of a character so its last glyph reaches the hub as garbage; a browser/login block is
 // reported as retryable failure; a session carried on keeps to the copy of its skill it read
 // before, though the skill has changed since. A rule's session title isn't the first line, so every run of it looks the
@@ -204,6 +205,18 @@ test("the receipt is the last code block of its kind, wherever it sits", () => {
     '做完了\n```agent-autoloop\n{"notice":[]}\n```\n改一下：\n```agent-autoloop\n{"later":[{"key":"k","cancel":true}]}\n```\n以上。';
   assert.deepEqual(readMessage(twice).receipt, { later: [{ key: "k", cancel: true }] });
   assert.equal(readMessage("```agent-autoloop\n{}\n```").summary, "");
+});
+
+test("an unfinished correction cannot leave the first receipt in force", () => {
+  const open = "```agent-autoloop";
+  const first = "核对结束\n" + open + '\n{"later":[{"key":"k","at":"2030-02-01T00:00:00Z","about":"核对"}]}\n```';
+  const cancel = open + '\n{"later":[{"key":"k","cancel":true}]}';
+  for (const correction of [cancel + "```", cancel, open]) {
+    const { result, problem } = resultFrom(readMessage(first + "\n改为取消\n" + correction), {});
+    assert.match(problem ?? "", /没有结尾/);
+    assert.deepEqual(result, { outcome: "done", summary: "核对结束" });
+  }
+  assert.deepEqual(readMessage(first + "\n" + cancel + "\r\n```").receipt, { later: [{ key: "k", cancel: true }] });
 });
 
 test("a code fence inside the receipt's strings is part of the text, not where the receipt ends", () => {

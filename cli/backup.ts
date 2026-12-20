@@ -128,6 +128,7 @@ export async function restore(home: string, source: string) {
   // backup doesn't have stays as it is.
   const replaced = [DB, `${DB}-wal`, `${DB}-shm`, ...FILES.filter((name) => existsSync(path.join(staged, name)))];
   mkdirSync(safety, { mode: 0o700 });
+  const installed: string[] = [];
   try {
     for (const name of replaced) {
       const from = path.join(home, name);
@@ -135,15 +136,14 @@ export async function restore(home: string, source: string) {
     }
     for (const name of replaced) {
       const from = path.join(staged, name);
-      if (existsSync(from)) renameSync(from, path.join(home, name));
+      if (!existsSync(from)) continue;
+      renameSync(from, path.join(home, name));
+      installed.push(name);
     }
   } catch (error) {
-    // Half a restore is worse than none: everything goes back as it was, the WAL with its database. This covers the moves
-    // out of the home too, which used to sit outside the rollback.
-    for (const name of readdirSync(safety)) {
-      rmSync(path.join(home, name), { force: true });
-      renameSync(path.join(safety, name), path.join(home, name));
-    }
+    // A file just installed may have no counterpart in safety, especially in an empty home.
+    for (const name of installed) rmSync(path.join(home, name), { force: true });
+    for (const name of readdirSync(safety)) renameSync(path.join(safety, name), path.join(home, name));
     rmSync(safety, { recursive: true, force: true });
     throw error;
   } finally {

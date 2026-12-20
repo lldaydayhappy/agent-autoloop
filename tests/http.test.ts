@@ -10,8 +10,8 @@
 // that doesn't say "signature" is taken for a hub failure; a webhook's secret leaks into anything it returns; the owner's
 // key opens the worker's door; a page other than a card's exists; a card's link still answers or shows the card after its
 // week, or sends you to a command that doesn't work; a link opens when no channel takes links; a channel isn't told which
-// matter a card is about, so a task sent in one chat can't be answered in that chat; an empty or malformed choice selects an
-// option.
+// matter a card is about, so a task sent in one chat can't be answered in that chat; a card's note left for the next
+// round goes to a channel or shows on its link page; an empty or malformed choice selects an option.
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -265,6 +265,41 @@ test("a channel is told which matter a card is about, so it can answer where the
     job.context.events[0].subject,
     "a parallel rule's card carries its event's subject",
   );
+});
+
+test("a card's note left for the next round goes neither to a channel nor to its link page", async () => {
+  const title = "内部备注不外传";
+  const about = "只留给下一轮的备注-56，不外传";
+  createCard({
+    key: "about-56",
+    kind: "ask",
+    title,
+    text: "选一个",
+    options: ["甲", "乙"],
+    rule: "意见",
+    lane: "#about-56",
+    about,
+  });
+  let card: any;
+  for (;;) {
+    const { json } = await call("/v1/cards/next?wait=0", { key: keys.plain });
+    if (!json.card) break;
+    if (json.card.title === title) card = json.card;
+    await call(`/v1/cards/${json.card.id}/delivered`, {
+      key: keys.plain,
+      body: { version: json.card.version, ref: "p" },
+    });
+  }
+  assert.ok(card, "the channel got the card");
+  assert.equal(card.lane, "#about-56", "the channel still knows which matter to answer in");
+  assert.ok(
+    !("about" in card) && !JSON.stringify(card).includes(about),
+    "the note stays on the hub, out of the channel",
+  );
+  const page = await call(new URL(card.link).pathname);
+  assert.equal(page.status, 200);
+  assert.ok(page.text.includes(title), "the link shows the card");
+  assert.ok(!page.text.includes(about), "the note is not on the public page either");
 });
 
 test("the owner's key reads everything, answers, resolves and stops; nothing else does, and there's no sign-in", async () => {

@@ -90,13 +90,15 @@ export function render(card: Card) {
           rows: 2,
           auto_resize: true,
           max_length: 1000,
-          label: { tag: "plain_text", content: notice ? "处理说明（可不填）" : "选项都不合适，就直接写回答" },
+          // The label stays while typing, the placeholder goes: an option click doesn't carry the words, so the label says so.
+          label: {
+            tag: "plain_text",
+            content: notice ? "处理说明（可不填）" : "写了字要点“提交文字”，点选项不会带上写的字",
+          },
           label_position: "top",
           placeholder: {
             tag: "plain_text",
-            content: notice
-              ? "比如：已回复他视频下周发；或：群发广告，不用管"
-              : "写好点“提交文字”；写了再点选项，文字不会带上",
+            content: notice ? "比如：已回复他视频下周发；或：群发广告，不用管" : "选项都不合适，就直接写回答",
           },
         },
         {
