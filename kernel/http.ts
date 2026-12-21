@@ -196,7 +196,7 @@ async function cardAction(call: Call, id: number, action: string) {
   const given = await readJson(call.request);
   if (action === "resolve") {
     const reason = given?.reason;
-    if (typeof reason !== "string" || !reason.trim() || reason.length > 1000) {
+    if (typeof reason !== "string" || !reason.trim() || [...reason].length > 1000) {
       throw new InputError("写一句处理结果，最多 1000 字");
     }
     return json({ changed: act(call, "resolve", id, reason.trim(), "本人") });

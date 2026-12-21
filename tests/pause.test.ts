@@ -2,7 +2,8 @@
 // or piles up its moments and fires them all on resume; a resume after the hub slept through the pause runs a moment that
 // fell in it; a pause with an end doesn't end, or its end fires what was skipped; a paused event rule still takes the
 // event, or loses the record that it skipped it; another rule matching the same event is held back too; a run queued
-// before the pause, or an answer that came during it, is handed out while paused or lost; a pause is forgotten when the
+// before the pause, or an answer that came during it, is handed out while paused or lost; a recheck that comes due while
+// its rule is paused is handed out or lost; a pause is forgotten when the
 // projection is rebuilt from the log; running now doesn't go through the queue, isn't marked as the owner's, waits out a
 // retry backoff, runs a paused rule, or takes a subject no event could carry; an unknown rule is accepted; pausing again
 // with nothing new adds a fact or restarts the pause's clock. A resume doesn't say which pause it lifted; a replay hands
@@ -132,6 +133,36 @@ test("work queued before a pause, or an answer during one, waits for the resume"
   assert.equal(claim("w1", at(8)), null, "the answer is queued for the thread, not handed out");
   resume("意见", at(9));
   assert.equal(claim("w1", at(10))!.context.answers.length, 1);
+});
+
+test("a recheck that comes due while its rule is paused waits for the resume", () => {
+  clean();
+  heartbeat("w1", [], at(0));
+  ingest("app", { id: "paused-recheck", type: "feedback.new", subject: "#recheck" }, at(0));
+  const first = claim("w1", at(1))!;
+  finish(
+    first.run,
+    first.token,
+    {
+      outcome: "done",
+      summary: "等复查",
+      later: [{ key: "verify", at: new Date(at(100)).toISOString(), about: "核对结果" }],
+    },
+    at(2),
+  );
+  pause("意见", { reason: "先停" }, at(3));
+  tick(at(101));
+  const waiting = runsOf("意见").find((run) => run.state === "queued");
+  assert.ok(waiting, "the due recheck has a queued round");
+  assert.equal(claim("w1", at(102)), null, "the queued round isn't handed out while paused");
+  assert.equal(runsOf("意见").find((run) => run.id === waiting.id)!.state, "queued", "and isn't lost");
+  resume("意见", at(103));
+  const job = claim("w1", at(104))!;
+  assert.equal(job.run, waiting.id);
+  assert.deepEqual(
+    job.context.timers.map((timer: { key: string; about: string }) => [timer.key, timer.about]),
+    [["verify", "核对结果"]],
+  );
 });
 
 test("running now queues one run through the usual path, marked as the owner's", () => {
