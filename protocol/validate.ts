@@ -102,14 +102,29 @@ const items = (value: unknown, limit: number): value is Item[] =>
 const listOf = (value: unknown, limit: number, valid: (item: Item) => boolean) =>
   items(value, limit) && (value === undefined || value.every(valid));
 
+/** A day the calendar has: Date.parse quietly reads February 30 as March 2. */
+function onCalendar(year: number, month: number, day: number) {
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const daysIn = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return month >= 1 && month <= 12 && day >= 1 && day <= daysIn[month - 1];
+}
+
 export function dateTime(value: unknown): boolean {
   if (typeof value !== "string") return false;
   const parts = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.exec(value);
   if (!parts || !Number.isFinite(Date.parse(value))) return false;
   const [year, month, day, hour, minute, second] = parts.slice(1).map(Number);
-  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-  const daysIn = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-  return month >= 1 && month <= 12 && day >= 1 && day <= daysIn[month - 1] && hour < 24 && minute < 60 && second < 60;
+  return onCalendar(year, month, day) && hour < 24 && minute < 60 && second < 60;
+}
+
+/**
+ * The moment a person names with its zone, in any form Date.parse reads (seconds may be left out), or NaN: also when the
+ * day it names isn't on the calendar, rather than a moment on another day.
+ */
+export function zonedTime(value: unknown): number {
+  if (typeof value !== "string" || !/(Z|[+-]\d\d:\d\d)$/.test(value)) return NaN;
+  const day = /^(\d{4})-(\d\d)-(\d\d)/.exec(value);
+  return day && !onCalendar(Number(day[1]), Number(day[2]), Number(day[3])) ? NaN : Date.parse(value);
 }
 
 const validAsk = (ask: Item) =>

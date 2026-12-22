@@ -124,6 +124,7 @@ test("what a pause skips is counted while it lasts, listed when it's lifted, and
   );
   assert.equal(resumed.json.paused.skipped.count, 2, "only this pause's");
   assert.equal((await post(rule("意见", "replay"), {})).status, 400);
+  assert.equal((await post(rule("意见", "replay"), { since: "2027-02-30T10:00:00Z" })).status, 400, "impossible date");
   assert.equal((await post(rule("意见", "replay"), { since }, worker)).status, 401);
   const replayed = await post(rule("意见", "replay"), { since });
   assert.deepEqual(replayed.json.events, [first, second]);

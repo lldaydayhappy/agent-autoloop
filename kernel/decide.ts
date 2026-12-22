@@ -35,6 +35,7 @@ import {
   type Later,
   type Rejected,
   type Result,
+  zonedTime,
 } from "../protocol/validate.ts";
 
 export type Input = { type: string; args: any[] };
@@ -815,7 +816,7 @@ function pauseFields(draft: Draft, given: Row) {
   if (typeof reason !== "string" || [...reason].length > PAUSE_REASON) {
     throw new InputError(`暂停原因要是 ${PAUSE_REASON} 字以内的文字`);
   }
-  const ends = typeof until === "string" && /(Z|[+-]\d\d:\d\d)$/.test(until) ? Date.parse(until) : NaN;
+  const ends = zonedTime(until);
   if (until !== null && !(ends > draft.now)) throw new InputError("until 要是带时区、晚于现在的 ISO 时间");
   return { reason: reason.trim(), until: until === null ? null : iso(ends) };
 }

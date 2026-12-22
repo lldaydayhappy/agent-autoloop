@@ -12,7 +12,7 @@
 // week, or sends you to a command that doesn't work; a link opens when no channel takes links; a channel isn't told which
 // matter a card is about, so a task sent in one chat can't be answered in that chat; a card's note left for the next
 // round goes to a channel or shows on its link page; an empty or malformed choice selects an option; a resolve's
-// reason limit counts characters, not UTF-16 code units.
+// reason limit counts characters, not UTF-16 code units; a delivery report accepts a version the card schema refuses.
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -346,6 +346,16 @@ test("resolving a card counts the reason in characters, not UTF-16 code units", 
   const refused = await call(`/v1/cards/${over}/resolve`, { key: keys.owner, body: { reason: emoji + "😀" } });
   assert.equal(refused.status, 400);
   assert.match(refused.json.error, /1000/);
+});
+
+test("a card delivery report needs a positive safe integer version", async () => {
+  const id = createCard({ key: "delivery-version", kind: "notice", title: "版本校验", text: "内容" }).card;
+  for (const version of [0, -1, Number.MAX_SAFE_INTEGER + 1, 1.5, "2"]) {
+    const refused = await call(`/v1/cards/${id}/delivered`, { key: keys.chat, body: { version, ref: "om_x" } });
+    assert.equal(refused.status, 400, String(version));
+  }
+  const accepted = await call(`/v1/cards/${id}/delivered`, { key: keys.chat, body: { version: 1, ref: "om_x" } });
+  assert.equal(accepted.status, 200);
 });
 
 const form = (path: string, fields: string) =>
