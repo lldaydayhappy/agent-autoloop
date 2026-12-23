@@ -9,7 +9,8 @@
 // with nothing new adds a fact or restarts the pause's clock. A resume doesn't say which pause it lifted; a replay hands
 // the rule anything but the events its pause skipped as they came, hands one over twice, goes ahead while the rule is
 // still paused, changes the event's own record, keeps it from another rule its pause also skipped it for, or leaves no
-// trace in the run's story that it was a replay. Past its end, a pause no tick has lifted yet still shows the rule as
+// trace in the run's story that it was a replay; a replay that merges into a run already waiting shows up in that run's
+// story or lists its trigger event a second time. Past its end, a pause no tick has lifted yet still shows the rule as
 // paused. A paused rule taken out of the rules file can still have its pause lifted, and coming back doesn't restore it.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -265,6 +266,33 @@ test("a replay hands the rule the very events its pause skipped, each once, afte
     eventOutcome(getView(), "ops", both.event)!.runs.map((run) => run.rule),
     ["告警", "告警也记一笔"],
   );
+});
+
+test("a replay that merges into an already queued run stays out of that run's story", () => {
+  clean();
+  heartbeat("w1", [], at(0));
+  const first = ingest("app", { id: "m1", type: "feedback.new", subject: "#7", summary: "#7 的意见" }, at(1)).event;
+  const [queued] = runsOf("意见");
+  assert.equal(queued.state, "queued");
+  pause("意见", { reason: "下游在修" }, at(2));
+  const second = ingest("app", { id: "m2", type: "feedback.new", subject: "#7", summary: "#7 的意见" }, at(3)).event;
+  resume("意见", at(4));
+  const done = replay("意见", [second], at(5));
+  assert.deepEqual(done.events, [second]);
+  assert.deepEqual(done.runs, [queued.id], "merged into the run already waiting");
+  assert.deepEqual(
+    runsOf("意见").map((run) => run.id),
+    [queued.id],
+  );
+  assert.deepEqual(
+    eventOutcome(getView(), "app", second)!.runs.map((run) => run.run),
+    [queued.id],
+  );
+  const story = formatWhy(queued.id, why(queued.id));
+  assert.equal((story.match(/触发事件/g) ?? []).length, 1, story);
+  assert.doesNotMatch(story, /本人补跑暂停时跳过的事件/);
+  const job = claim("w1", at(6))!;
+  assert.deepEqual(job.context.events.map((event) => event.id).sort(), ["m1", "m2"]);
 });
 
 test("pausing again with nothing new adds no fact and keeps when it started", () => {

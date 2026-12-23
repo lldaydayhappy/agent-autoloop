@@ -2,13 +2,14 @@
 // unknown flag is ignored and the command quietly does something else; a client can't tell where in the log the state
 // was read, so it replays the whole log or misses what came between; an owner's card can't be tied to the matter it's
 // about; a rule's tags don't reach its line, its runs and cards or the round's context, so a client grouping by them or an
-// Agent wanting to know which group it works for has to guess; a rule without tags hands an Agent a context unlike before;
+// Agent wanting to know which group it works for has to guess; old runs and cards don't follow rule tag edits or removal;
+// a rule without tags hands an Agent a context unlike before;
 // an overdue timer is listed as still upcoming before the tick clears it; hop-blocked events lose a field on the way into
-// state.blocked or are also listed as unrouted work.
+// state.blocked or are also listed as unrouted work; closed cards in recentCards lose their tags, lane or about note.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { after, test } from "node:test";
@@ -156,4 +157,56 @@ test("the state lists hop-blocked events with their fields and not as unrouted w
     false,
     "a blocked event is not also listed as unrouted work",
   );
+});
+
+test("old runs and cards follow a rule's current tags or an empty list once it is gone", () => {
+  hub.ingest("app", { id: "tag-follow", type: "feedback.new", subject: "#tag-follow" }, at(30));
+  const job = hub.claimNext("w1", "tag-follow", at(30))!;
+  hub.finish(job.run, job.token, { outcome: "done", notice: [{ title: "标签跟着规则", text: "内容" }] }, at(31));
+  const originalFile = process.env.AGENT_AUTOLOOP_RULES!;
+  const original = JSON.parse(readFileSync(originalFile, "utf8"));
+  const file = join(home, "rules-tags.json");
+  try {
+    const changed = structuredClone(original);
+    changed.rules[0].tags = ["renamed"];
+    writeFileSync(file, JSON.stringify(changed));
+    assert.equal(hub.reloadRules(file).problem, undefined);
+    let state = hub.stateOf(at(32));
+    assert.deepEqual(state.runs.find((run: any) => run.id === job.run)!.tags, ["renamed"]);
+    assert.deepEqual(state.cards.find((card: any) => card.title === "标签跟着规则")!.tags, ["renamed"]);
+
+    delete changed.rules[0].tags;
+    writeFileSync(file, JSON.stringify(changed));
+    assert.equal(hub.reloadRules(file).problem, undefined);
+    state = hub.stateOf(at(33));
+    assert.deepEqual(state.runs.find((run: any) => run.id === job.run)!.tags, []);
+    assert.deepEqual(state.cards.find((card: any) => card.title === "标签跟着规则")!.tags, []);
+
+    changed.rules = changed.rules.filter((rule: any) => rule.name !== "意见");
+    writeFileSync(file, JSON.stringify(changed));
+    assert.equal(hub.reloadRules(file).problem, undefined);
+    state = hub.stateOf(at(34));
+    assert.deepEqual(state.runs.find((run: any) => run.id === job.run)!.tags, []);
+    assert.deepEqual(state.cards.find((card: any) => card.title === "标签跟着规则")!.tags, []);
+  } finally {
+    assert.equal(hub.reloadRules(originalFile).problem, undefined);
+  }
+});
+
+test("closed cards in recentCards keep their tags, lane and about note", () => {
+  hub.ingest("app", { id: "recent-card", type: "feedback.new", subject: "#recent" }, at(60));
+  const job = hub.claimNext("w1", "recent-card", at(60))!;
+  hub.finish(
+    job.run,
+    job.token,
+    {
+      outcome: "done",
+      ask: [{ title: "最近卡片", text: "看这个", options: ["是", "否"], about: "只留给下一轮的备注", key: "recent" }],
+    },
+    at(61),
+  );
+  const open = hub.stateOf(at(62)).cards.find((card: any) => card.title === "最近卡片")!;
+  hub.resolve(open.id, "不用了", "本人", at(63));
+  const recent = hub.stateOf(at(64)).recentCards.find((card: any) => card.title === "最近卡片")!;
+  assert.deepEqual([recent.tags, recent.lane, recent.about], [["shop", "反馈"], "#recent", "只留给下一轮的备注"]);
 });

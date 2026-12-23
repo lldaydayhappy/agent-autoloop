@@ -469,7 +469,8 @@ function retryLater(draft: Draft, run: Row, result: Result) {
   const rule = ruleNamed(draft, run.rule);
   // A limit says nothing about the work: a fallback that's free takes it at once. It still counts: the next go's number is
   // the count, and a worker given a number it has run before reads that go's exit and output as the new one's.
-  const handedOn = !!limitedUntil && !!rule && (takerFor(draft, rule, run) ?? run.agent) !== run.agent;
+  const taker = rule ? takerFor(draft, rule, run) : null;
+  const handedOn = !!limitedUntil && !!taker && taker !== run.agent && !limitOf(draft.view, taker, draft.now);
   const attempts = run.attempts + 1;
   // With every agent in line held, the first one back takes it.
   const holds = rule ? lineupOf(draft.rules, rule.to).map((agent) => limitOf(draft.view, agent, draft.now)) : [];
