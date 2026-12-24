@@ -106,11 +106,14 @@ test("published text limits count Unicode characters, including astral code poin
   assert.equal(parseResult(receipt).summary, receipt.summary);
 });
 
-test("usage must be an object of finite nonnegative amounts", () => {
-  for (const usage of [[1], { cost: -1 }, { cost: Infinity }, { input: NaN }]) {
+test("usage must be an object of finite nonnegative amounts in JavaScript's safe range", () => {
+  for (const usage of [[1], { cost: -1 }, { cost: Infinity }, { input: NaN }, { input: Number.MAX_SAFE_INTEGER + 1 }]) {
     assert.throws(() => parseResult({ outcome: "done", usage }));
     assert.ok(checkSchema("result", { outcome: "done", usage }).length);
   }
+  const largest = { input: Number.MAX_SAFE_INTEGER };
+  assert.deepEqual(parseResult({ outcome: "done", usage: largest }).usage, largest);
+  assert.deepEqual(checkSchema("result", { outcome: "done", usage: largest }), []);
 });
 
 test("timer timestamps are real calendar dates in the documented ISO format", () => {

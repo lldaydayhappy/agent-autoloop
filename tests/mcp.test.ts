@@ -12,7 +12,8 @@
 // an array result is advertised as a 2025-11-25 structured object and strict clients reject it.
 // Cancelling a tool call leaves its HTTP request running or sends a late response; unknown, malformed or completed
 // cancellation notifications disturb other calls. Reusing an in-flight request id runs the same tool twice, sends two
-// answers, and leaves cancellation pointing at only the later call.
+// answers, and leaves cancellation pointing at only the later call. A request id outside JSON-RPC's scalar forms is echoed
+// into an invalid response, or a cancellation carrying an id is silently swallowed and leaves its client waiting.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -365,6 +366,25 @@ test("a duplicate in-flight request id runs once, then can be reused after compl
     assert.equal(mcp.answers().filter((answer) => answer.id === 2)[1].result.structuredContent.call, 2);
   } finally {
     release();
+    await mcp.close();
+  }
+});
+
+test("request ids follow JSON-RPC scalar forms, and a cancellation request gets an answer", async () => {
+  const mcp = await connect((_req, res) => res.end("{}"));
+  try {
+    for (const id of [{}, [], true, 1.5, Number.MAX_SAFE_INTEGER + 1]) mcp.send({ id, method: "ping" });
+    mcp.send({ id: "string-id", method: "ping" });
+    mcp.send({ id: 9, method: "tools/call", params: { name: "status", arguments: {} } });
+    mcp.send({ id: 2, method: "notifications/cancelled", params: { requestId: 9 } });
+    mcp.send({ id: 3, method: "ping" });
+    await mcp.answered(3);
+    const answers = mcp.answers();
+    assert.equal(answers.filter((answer) => answer.id === null && answer.error?.code === -32600).length, 5);
+    assert.deepEqual(answers.find((answer) => answer.id === "string-id")?.result, {});
+    assert.equal(answers.find((answer) => answer.id === 2)?.error?.code, -32600);
+    assert.ok((await mcp.answered(9)).result, "a refused cancellation cancels nothing");
+  } finally {
     await mcp.close();
   }
 });

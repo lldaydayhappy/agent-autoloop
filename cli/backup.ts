@@ -9,6 +9,7 @@ const DB = "hub.db";
 const KEY = "master.key";
 const FILES = [KEY, "config.json", "rules.json", "secrets.env"];
 const KEY_SHAPE = /^[A-Za-z0-9_-]{43}$/;
+const RESTORE_LOCK = "restore.lock";
 
 /**
  * A copy as of one point, WAL and all, of a database that may be in use. It copies pages because VACUUM INTO rebuilds the
@@ -101,13 +102,23 @@ function inUse(database: string) {
   }
 }
 
-/** Puts a backup back in place, keeping what it replaced. */
-export async function restore(home: string, source: string) {
+/** Only one process may move a home's files. SQLite holds the lock, so the system lets go of it however that process ends. */
+export function restoreLock(home: string) {
+  const lock = new DatabaseSync(path.join(home, RESTORE_LOCK));
+  try {
+    lock.exec("PRAGMA busy_timeout=0; BEGIN EXCLUSIVE");
+  } catch (error) {
+    lock.close();
+    throw /locked/.test(String(error)) ? new Error("另一个恢复正在进行") : error;
+  }
+  // The file stays: removed, one restore could lock it while another locks its replacement.
+  return () => lock.close();
+}
+
+async function restoreUnlocked(home: string, source: string) {
   if (inUse(path.join(home, DB))) {
     throw new Error("中台还在跑：先停掉它（例如 agent-autoloop service remove，或手动停服务），再恢复");
   }
-  readableBackup(source);
-  privateDirectory(home);
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const staged = path.join(home, `restore-new-${stamp}`);
   const safety = path.join(home, `restore-before-${stamp}`);
@@ -150,4 +161,16 @@ export async function restore(home: string, source: string) {
     rmSync(staged, { recursive: true, force: true });
   }
   return { safety };
+}
+
+/** Puts a backup back in place, keeping what it replaced. */
+export async function restore(home: string, source: string) {
+  readableBackup(source);
+  privateDirectory(home);
+  const unlock = restoreLock(home);
+  try {
+    return await restoreUnlocked(home, source);
+  } finally {
+    unlock();
+  }
 }

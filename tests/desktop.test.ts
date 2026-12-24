@@ -6,6 +6,7 @@
 // slow notifier freezes the hub, which shares its process; init doesn't set the channel up in both files, or changes a
 // rules file already there; doctor says there's no channel when there is one, or that one reaches you when none does, or
 // says nothing of a channel where anyone can answer; a card that only tells you something is announced as a question.
+// A transient hub failure while acknowledging an update or skipped notification stops the channel before its next card.
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -83,7 +84,11 @@ function standIns(body = "") {
   };
 }
 
-async function deliver(cards: Card[], beforeCard: (index: number) => void = () => {}) {
+async function deliver(
+  cards: Card[],
+  beforeCard: (index: number) => void = () => {},
+  failReport: (...args: unknown[]) => boolean = () => false,
+) {
   const stop = new AbortController();
   const queue = [...cards];
   let index = 0;
@@ -98,6 +103,7 @@ async function deliver(cards: Card[], beforeCard: (index: number) => void = () =
     },
     async delivered(...args: unknown[]) {
       reports.push(["delivered", ...args]);
+      if (failReport(...args)) throw new Error("hub briefly unavailable");
       return {};
     },
     async failed(...args: unknown[]) {
@@ -150,6 +156,19 @@ test("a new card notifies once with its title; an update only reports", async ()
     ["delivered", 5, 1, "shown-5"],
     ["delivered", 5, 2, "shown-5"],
   ]);
+});
+
+test("a failed update acknowledgement doesn't stop the desktop channel", async () => {
+  const cards = [
+    { ...base, version: 2, ref: "shown-5", state: "decided" as const, choice: 1 },
+    { ...base, id: 6, version: 2, ref: "shown-6", state: "decided" as const, choice: 0 },
+  ];
+  const { reports, logged } = await deliver(cards, undefined, (id) => id === 5);
+  assert.deepEqual(reports, [
+    ["delivered", 5, 2, "shown-5"],
+    ["delivered", 6, 2, "shown-6"],
+  ]);
+  assert.match(logged.join("\n"), /更新没报回中台.*hub briefly unavailable/);
 });
 
 const marker = join(dir, "ran");

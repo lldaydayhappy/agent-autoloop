@@ -168,7 +168,9 @@ const validLater = (later: Item) =>
 const validUsage = (usage: unknown) =>
   usage === undefined ||
   (isItem(usage) &&
-    Object.values(usage as Item).every((count) => typeof count === "number" && Number.isFinite(count) && count >= 0));
+    Object.values(usage as Item).every(
+      (count) => typeof count === "number" && Number.isFinite(count) && count >= 0 && count <= Number.MAX_SAFE_INTEGER,
+    ));
 
 /** The most bytes the hub reads in one request: a whole result, receipt and all, has to fit. */
 export const MAX_BODY = 1024 * 1024;
@@ -204,7 +206,7 @@ export function parseResult(input: unknown): Result {
   if (result.limitedUntil !== undefined && (result.outcome !== "failed" || !dateTime(result.limitedUntil))) {
     throw new InputError("limitedUntil 只能跟 failed 一起交，要是带时区的 ISO 时间");
   }
-  if (!validUsage(result.usage)) throw new InputError("usage 要是对象，里面要是有限的非负数字");
+  if (!validUsage(result.usage)) throw new InputError("usage 要是对象，里面要是安全范围内的有限非负数字");
   if (!listOf(result.ask, 5, validAsk)) {
     throw new InputError("ask 每一项要有 title、text 和 2 到 5 个 options，recommend 是其中一个的序号，最多 5 项");
   }

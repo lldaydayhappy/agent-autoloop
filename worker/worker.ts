@@ -19,6 +19,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { HubError, type Hub } from "../protocol/client.ts";
 import { HOME } from "../host/home.ts";
 import { commandLine, processCommand } from "../host/command.ts";
@@ -162,7 +163,7 @@ async function groupAlive(entry: Entry): Promise<boolean | null> {
   }
 }
 
-function snapshot(file: string) {
+export function snapshot(file: string) {
   if (!existsSync(file)) return "";
   const size = statSync(file).size;
   if (size <= HEAD + TAIL) return readFileSync(file, "utf8");
@@ -172,7 +173,11 @@ function snapshot(file: string) {
     const end = Buffer.alloc(TAIL);
     readSync(fd, head, 0, HEAD, 0);
     readSync(fd, end, 0, TAIL, size - TAIL);
-    return `${head.toString("utf8")}\n${end.toString("utf8")}`;
+    const headText = new StringDecoder("utf8").write(head);
+    let tailStart = 0;
+    while (tailStart < end.length && (end[tailStart] & 0xc0) === 0x80) tailStart++;
+    const tailText = end.subarray(tailStart).toString("utf8");
+    return `${headText}\n[${size - HEAD - TAIL} bytes omitted]\n${tailText}`;
   } finally {
     closeSync(fd);
   }

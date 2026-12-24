@@ -5,7 +5,9 @@
 // Agent wanting to know which group it works for has to guess; old runs and cards don't follow rule tag edits or removal;
 // a rule without tags hands an Agent a context unlike before;
 // an overdue timer is listed as still upcoming before the tick clears it; hop-blocked events lose a field on the way into
-// state.blocked or are also listed as unrouted work; closed cards in recentCards lose their tags, lane or about note.
+// state.blocked or are also listed as unrouted work, or the list keeps more than the newest 20; closed cards in recentCards
+// lose their tags, lane or about note; an agent's configured fallback is left out of the state, or one without a fallback gets
+// a made-up field.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
@@ -209,4 +211,43 @@ test("closed cards in recentCards keep their tags, lane and about note", () => {
   hub.resolve(open.id, "不用了", "本人", at(63));
   const recent = hub.stateOf(at(64)).recentCards.find((card: any) => card.title === "最近卡片")!;
   assert.deepEqual([recent.tags, recent.lane, recent.about], [["shop", "反馈"], "#recent", "只留给下一轮的备注"]);
+});
+
+test("state lists an agent's configured fallback and omits it for agents without one", () => {
+  const originalFile = process.env.AGENT_AUTOLOOP_RULES!;
+  const changed = JSON.parse(readFileSync(originalFile, "utf8"));
+  changed.agents.a1.fallback = "a3";
+  const file = join(home, "rules-fallback.json");
+  writeFileSync(file, JSON.stringify(changed));
+  try {
+    assert.equal(hub.reloadRules(file).problem, undefined);
+    const agents = hub.stateOf(at(70)).agents;
+    assert.equal(agents.find((agent: any) => agent.id === "a1")!.fallback, "a3");
+    assert.equal(agents.find((agent: any) => agent.id === "a2")!.fallback, undefined);
+    assert.ok(!("fallback" in agents.find((agent: any) => agent.id === "a2")!));
+  } finally {
+    assert.equal(hub.reloadRules(originalFile).problem, undefined);
+  }
+});
+
+test("state.blocked keeps only the newest 20 hop-blocked events", () => {
+  for (let n = 0; n < 21; n++) {
+    hub.ingest(
+      "app",
+      {
+        id: `blocked-many-${n}`,
+        type: "feedback.new",
+        subject: `#deep-${n}`,
+        summary: `太深了 ${n}`,
+        hops: 9,
+      },
+      at(200 + n),
+    );
+  }
+  const state = hub.stateOf(at(230));
+  assert.equal(state.blocked.length, 20);
+  assert.deepEqual(
+    state.blocked.map((event: any) => event.subject),
+    Array.from({ length: 20 }, (_, i) => `#deep-${20 - i}`),
+  );
 });

@@ -53,7 +53,11 @@ export function permission(turn: Pick<Turn, "access" | "cwd">, params: any) {
     Array.isArray(options) &&
     options.every(
       (option: any) =>
-        option && typeof option === "object" && typeof option.kind === "string" && typeof option.optionId === "string",
+        option &&
+        typeof option === "object" &&
+        typeof option.kind === "string" &&
+        typeof option.optionId === "string" &&
+        option.optionId.trim() !== "",
     );
   if (!valid) return { outcome: "cancelled" };
   const option = options.find((option: any) => option.kind === (allowed ? "allow_once" : "reject_once"));

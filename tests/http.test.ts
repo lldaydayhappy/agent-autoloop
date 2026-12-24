@@ -13,8 +13,11 @@
 // matter a card is about, so a task sent in one chat can't be answered in that chat; a card's note left for the next
 // round goes to a channel or shows on its link page; an empty or malformed choice selects an option; a resolve's
 // reason limit counts characters, not UTF-16 code units; a claim id limit also counts characters, not UTF-16 code units;
+// a delivery report silently drops an unknown field;
 // a delivery report accepts a version or ref the card schema refuses, or a failure without a reason; a failure whose reason is
-// long is refused, so the hub never learns of it.
+// long is refused, so the hub never learns of it. Invalid UTF-8 is silently changed into replacement characters before JSON
+// validation and stored as different input. A route id beyond JavaScript's safe integer range is rounded and can address a
+// different event, run or card.
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -69,7 +72,7 @@ after(() => {
 type Options = {
   key?: string;
   body?: unknown;
-  raw?: string;
+  raw?: BodyInit;
   method?: string;
   headers?: Record<string, string>;
   redirect?: RequestRedirect;
@@ -114,6 +117,27 @@ test("each door takes its own kind of key and no other", async () => {
 
 test("a bad body is refused", async () => {
   assert.equal((await call("/v1/events", { key: keys.app, raw: "{not json" })).status, 400);
+  const before = all("SELECT id FROM events").length;
+  // A character missing its second byte, a second byte on its own, and a character cut off by the end of the body.
+  for (const [bytes, end] of [
+    [[0xc3], '","type":"feedback.new"}'],
+    [[0x80], '","type":"feedback.new"}'],
+    [[0xe4, 0xb8], ""],
+  ] as const) {
+    const invalid = Buffer.concat([Buffer.from('{"id":"'), Buffer.from(bytes), Buffer.from(end)]);
+    assert.equal((await call("/v1/events", { key: keys.app, raw: invalid })).status, 400);
+  }
+  const marked = `\ufeff${JSON.stringify({ id: "marked", type: "feedback.new" })}`;
+  assert.equal(
+    (await call("/v1/events", { key: keys.app, raw: marked })).status,
+    400,
+    "a byte order mark isn't dropped",
+  );
+  assert.equal(
+    all("SELECT id FROM events").length,
+    before,
+    "invalid bytes are not stored under replacement characters",
+  );
   assert.equal(
     (
       await call("/v1/events", {
@@ -371,6 +395,30 @@ test("a card delivery report needs a positive safe integer version", async () =>
   assert.equal(accepted.status, 200);
 });
 
+test("a card delivery report refuses unknown fields instead of dropping them", async () => {
+  const id = createCard({ key: "delivery-fields", kind: "notice", title: "报告字段", text: "内容" }).card;
+  const free = await call(`/v1/cards/${id}/delivered`, { key: keys.chat, body: { version: 1, ref: "om_x" } });
+  assert.equal(free.status, 200);
+  const typo = await call(`/v1/cards/${id}/delivered`, {
+    key: keys.chat,
+    body: { version: 1, refer: "om_dropped" },
+  });
+  assert.equal(typo.status, 400);
+  assert.match(typo.json.error, /refer/);
+  const extra = await call(`/v1/cards/${id}/failed`, {
+    key: keys.chat,
+    body: { version: 1, error: "没发出去", reason: "写错了字段" },
+  });
+  assert.equal(extra.status, 400);
+  assert.match(extra.json.error, /reason/);
+  const proto = await call(`/v1/cards/${id}/delivered`, {
+    key: keys.chat,
+    raw: '{"version":1,"__proto__":{"ref":"x"}}',
+  });
+  assert.equal(proto.status, 400);
+  assert.match(proto.json.error, /__proto__/);
+});
+
 test("a card delivery report checks its ref and failed error against the schema", async () => {
   const id = createCard({ key: "delivery-shape", kind: "notice", title: "报告形状", text: "内容" }).card;
   const badRef = await call(`/v1/cards/${id}/delivered`, { key: keys.chat, body: { version: 1, ref: 42 } });
@@ -396,6 +444,18 @@ test("a card delivery report checks its ref and failed error against the schema"
   assert.equal(long.status, 200);
   const kept = one<{ error: string }>("SELECT error FROM deliveries WHERE card_id = ? AND channel = 'chat'", [id])!;
   assert.equal(kept.error, "😀".repeat(300));
+});
+
+test("event, run and card route ids must be positive safe integers", async () => {
+  // The second is read as Infinity.
+  for (const huge of [String(Number.MAX_SAFE_INTEGER + 1), "9".repeat(400)]) {
+    assert.equal((await call(`/v1/events/${huge}`, { key: keys.app })).status, 400);
+    assert.equal((await call(`/v1/runs/${huge}/why`, { key: keys.owner })).status, 400);
+    assert.equal(
+      (await call(`/v1/cards/${huge}/delivered`, { key: keys.chat, body: { version: 1, ref: "x" } })).status,
+      400,
+    );
+  }
 });
 
 const form = (path: string, fields: string) =>

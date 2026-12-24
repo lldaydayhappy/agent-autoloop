@@ -182,7 +182,11 @@ export async function mcp() {
       return refuse(request?.id ?? null, -32600, "请求格式不正确");
     }
     const { id, method, params } = request;
+    if (id !== undefined && id !== null && typeof id !== "string" && !Number.isSafeInteger(id)) {
+      return refuse(null, -32600, "请求编号不正确");
+    }
     if (method === "notifications/cancelled") {
+      if (id !== undefined) return refuse(id, -32600, "取消要作为通知发送");
       pending.get(params?.requestId)?.abort();
       return;
     }

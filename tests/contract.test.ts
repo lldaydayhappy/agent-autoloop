@@ -272,9 +272,10 @@ test("a result is put together and checked as the hub will check it", () => {
   );
   assert.match(broken.problem!, /ask/);
   assert.deepEqual(broken.result, { outcome: "done", summary: "好了" }, "what stands without the receipt");
-  // The leading "a" puts the 500th unit inside a pair; with pairs alone the cut would fall between two characters.
+  // Astral characters count once on the wire even though JavaScript stores each in two UTF-16 units.
   const long = resultFrom({ outcome: "done", summary: "a" + "😀".repeat(600) }, {});
-  assert.equal(long.result.summary!.length, 499, "not cut through a character, and only the half dropped");
+  assert.equal([...long.result.summary!].length, 500);
+  assert.equal(long.result.summary, "a" + "😀".repeat(499));
   assert.ok(resultFrom({ outcome: "failed", error: "x".repeat(600) }, {}).result.error!.length <= 500);
 });
 

@@ -390,6 +390,8 @@ test("ACP cancels a permission request whose options are malformed", () => {
     [{ optionId: "once" }],
     [{ optionId: 1, kind: "allow_once" }],
     [{ optionId: "once", kind: 1 }],
+    [{ optionId: "", kind: "allow_once" }],
+    [{ optionId: "  ", kind: "allow_once" }],
     [valid, null],
   ];
   for (const options of malformed) {

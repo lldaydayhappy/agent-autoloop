@@ -6,7 +6,8 @@
 // stops the restore that would replace it; an empty database is taken for a backup and put in place of a working home; a
 // restore runs while anything has the database open, a hub started some other way or between requests included; a restore runs
 // without being confirmed; a backup that fails halfway leaves its files behind, and a retry is refused as not empty; a home
-// nothing was installed in backs up an empty database and calls it a backup.
+// nothing was installed in backs up an empty database and calls it a backup. Two restores can pass the database check
+// together and move the same files, or reuse the same timestamped staging folders.
 import assert from "node:assert/strict";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import fs, {
@@ -34,7 +35,17 @@ import { at, setup } from "./helpers.ts";
 
 const home = setup("backup");
 const hub = await import("./hub.ts");
-const { backup, restore } = await import("../cli/backup.ts");
+const { backup, restore, restoreLock } = await import("../cli/backup.ts");
+
+test("only one restore owns a home, and a lock file left behind holds nothing up", () => {
+  const target = join(scratch, "restore-lock");
+  mkdirSync(target);
+  const release = restoreLock(target);
+  assert.throws(() => restoreLock(target), /另一个恢复正在进行/);
+  release();
+  assert.ok(existsSync(join(target, "restore.lock")));
+  restoreLock(target)();
+});
 
 const scratch = mkdtempSync(join(tmpdir(), "agent-autoloop-backup-"));
 after(() => {
@@ -214,6 +225,8 @@ for (const count of [incoming.length, 2, 0]) {
       db.close();
       for (const name of incoming.slice(1, count)) writeFileSync(join(target, name), "old");
     }
+    // Left behind by any restore: an empty file, there before this one too.
+    writeFileSync(join(target, "restore.lock"), "");
     const names = readdirSync(target).sort();
     const contents = () => names.map((name) => readFileSync(join(target, name)));
     const before = contents();

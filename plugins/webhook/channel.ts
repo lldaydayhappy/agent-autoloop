@@ -50,7 +50,11 @@ export default async function webhook({ hub, options, log, signal }: ChannelCont
     if (!card) continue;
     // It can't change a message once sent: an update has nothing to do.
     if (card.ref) {
-      await hub.delivered(card.id, card.version, card.ref);
+      try {
+        await hub.delivered(card.id, card.version, card.ref);
+      } catch (error) {
+        log(`card ${card.id} update not reported: ${error}`);
+      }
       continue;
     }
     try {

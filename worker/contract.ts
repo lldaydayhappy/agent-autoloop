@@ -122,11 +122,22 @@ type Message = {
   problem?: string;
 };
 
-/** Keep a field within its UTF-16 unit limit without splitting a character. The source plugins cap event words the same way. */
+/** Keep a field within the protocol's Unicode character limit. */
 export function fit(text: string, limit: number) {
   if (text.length <= limit) return text;
-  const cut = text.slice(0, limit);
-  return /[\ud800-\udbff]$/.test(cut) ? cut.slice(0, -1) : cut;
+  const characters = [...text];
+  return characters.length <= limit ? text : characters.slice(0, limit).join("");
+}
+
+/** Encode a web address within its wire limit without cutting through one character's percent escapes. */
+export function fitLink(link: string, limit = 500) {
+  let fitted = "";
+  for (const character of link) {
+    const encoded = encodeURI(character);
+    if (fitted.length + encoded.length > limit) break;
+    fitted += encoded;
+  }
+  return fitted;
 }
 
 /** A name kept within the room an event leaves it, such as a repository in a subject or a type. One that fits stays as it

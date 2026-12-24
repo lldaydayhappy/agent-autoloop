@@ -14,6 +14,7 @@
 // the bot lacking a permission isn't sent to sign in again, which can't grant it.
 // Feishu still counting an old connection of the app makes lark-cli refuse every listener for hours: retried every ten
 // seconds, unexplained, that floods the log and hides that clicks aren't arriving; waiting it out mustn't hold up stopping.
+// A transient hub failure while acknowledging an update stops the whole webhook channel before it can take the next card.
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -535,6 +536,7 @@ test("a webhook channel posts words and the link once, and has nothing to do for
     { ...base, id: 7 },
   ];
   const calls: unknown[][] = [];
+  const logged: string[] = [];
   const hub = {
     async nextCard() {
       if (cards.length) return { card: cards.shift()! };
@@ -543,6 +545,7 @@ test("a webhook channel posts words and the link once, and has nothing to do for
     },
     async delivered(...args: unknown[]) {
       calls.push(["delivered", ...args]);
+      if (args[1] === 2) throw new Error("hub briefly unavailable");
       return {};
     },
     async failed(...args: unknown[]) {
@@ -559,13 +562,14 @@ test("a webhook channel posts words and the link once, and has nothing to do for
       url: `http://127.0.0.1:${(target.address() as AddressInfo).port}`,
       body: { msgtype: "text", text: { content: "{text}" } },
     },
-    log: () => {},
+    log: (line: string) => logged.push(line),
     signal: stop.signal,
   });
   target.close();
   assert.equal(seen.length, 2);
   assert.equal(seen[0].text.content, `${base.title}\n\n${literal}\n\n1. 删\n2. 留着\n\n${base.link}`);
   assert.match(seen[0].text.content, /要不要删[\s\S]*1\. 删[\s\S]*https:\/\/hub\.test\/c\/x/);
+  assert.match(logged.join("\n"), /update not reported.*hub briefly unavailable/);
   assert.deepEqual(calls, [
     ["delivered", 5, 1, "sent-5"],
     ["delivered", 5, 2, "sent-5"],
