@@ -102,6 +102,42 @@ async function newestCheck(head: string, config: Settings, io: DeliveryIO) {
   return runs.filter((run: any) => run.head_sha === head && run.event === "pull_request").sort(newestFirst)[0];
 }
 
+// A disconnected runner pool may leave a final job queued after its peers finished.
+// Start the grace period at the later of job creation and the last successful peer.
+// Ordinary queues (including a lone build), partial pages and active work must wait.
+function strandedGate(gate: any, jobs: any[], total: number, now: number) {
+  const old = (date: string) => now - Date.parse(date) > STALL;
+  if (
+    total !== jobs.length ||
+    gate.status !== "queued" ||
+    gate.runner_name ||
+    (gate.runner_id !== null && gate.runner_id !== 0) ||
+    !old(gate.created_at) ||
+    !Array.isArray(gate.labels) ||
+    !gate.labels.length
+  )
+    return false;
+  let samePool = false;
+  for (const peer of jobs) {
+    if (peer === gate) continue;
+    if (peer.status !== "completed") return false;
+    if (peer.conclusion === "skipped") continue;
+    if (
+      peer.conclusion !== "success" ||
+      !old(peer.completed_at) ||
+      Date.parse(peer.completed_at) > Date.parse(gate.created_at)
+    )
+      return false;
+    if (
+      Array.isArray(peer.labels) &&
+      peer.labels.length === gate.labels.length &&
+      gate.labels.every((label: string) => peer.labels.includes(label))
+    )
+      samePool = true;
+  }
+  return samePool;
+}
+
 export async function fullCheck(
   head: string,
   config: Settings,
@@ -113,11 +149,19 @@ export async function fullCheck(
   const run = await newestCheck(head, config, io);
   const now = io.now?.() ?? Date.now();
   if (!run || run.id <= after) return now - startedAt > STALL ? "stalled" : "waiting";
-  const { jobs } = await io.api(`actions/runs/${run.id}/jobs?filter=latest&per_page=100`);
+  const { jobs, total_count } = await io.api(`actions/runs/${run.id}/jobs?filter=latest&per_page=100`);
   const required = jobs.filter((candidate: any) => candidate.name === job || candidate.name.startsWith(`${job} (`));
   if (!required.length)
     return run.status !== "completed" && now - Date.parse(run.created_at) > STALL ? "stalled" : "waiting";
   if (run.status === "completed" && run.conclusion !== "success") return "failed";
+  if (
+    (run.status === "in_progress" || run.status === "queued") &&
+    required.length === 1 &&
+    required[0].name === job &&
+    (run.run_attempt ?? 1) === 1 &&
+    strandedGate(required[0], jobs, total_count, now)
+  )
+    return "stalled";
   const finished = (item: any) => item.status === "completed" && item.conclusion === "success";
   return finished(run) && required.every(finished) ? "passed" : "waiting";
 }
@@ -368,7 +412,7 @@ export async function deliver(
           if (state === "stalled") {
             if (io.checkRecovery?.head === head)
               throw new DeliveryRefusal(
-                "GitHub 收下了检查却一直没开始跑（多半是 GitHub 出了事故），已重新触发一次仍不动。等 GitHub 恢复后重新交付。",
+                "已重新触发一次，必需检查仍未开始。请核对 GitHub Actions 和执行器的接单状态，恢复后重新交付。",
                 head,
               );
             await stopAuto();

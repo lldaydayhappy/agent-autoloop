@@ -686,8 +686,7 @@ test("a round the hub retries after a refusal began when the delivery was asked 
 test("a check still stalled after a saved restart returns with its exact cause, marked to wait for its agent, without an error retry", async (t) => {
   startOver();
   reviewFinds([]);
-  const reason =
-    "GitHub 收下了检查却一直没开始跑（多半是 GitHub 出了事故），已重新触发一次仍不动。等 GitHub 恢复后重新交付。";
+  const reason = "已重新触发一次，必需检查仍未开始。请核对 GitHub Actions 和执行器的接单状态，恢复后重新交付。";
   answers({
     ...delivering(openPr),
     [`repos/example/app/actions/workflows/check.yml/runs?head_sha=${code}&event=pull_request&per_page=100`]: {

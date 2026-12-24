@@ -752,8 +752,7 @@ function queuedFullCheck(status = "queued", age = 10 * 60_000 + 1, jobs: any[] =
   return { io, state, checkJobs, jobsRead };
 }
 const passedJob = { name: "check", status: "completed", conclusion: "success" };
-const stalledReason =
-  "GitHub 收下了检查却一直没开始跑（多半是 GitHub 出了事故），已重新触发一次仍不动。等 GitHub 恢复后重新交付。";
+const stalledReason = "已重新触发一次，必需检查仍未开始。请核对 GitHub Actions 和执行器的接单状态，恢复后重新交付。";
 
 test("a missing ready run stalls after ten minutes even when an older passed run exists", async () => {
   for (const runs of [[], [{ ...run(10, "head"), event: "pull_request" }]]) {
@@ -929,6 +928,68 @@ test("an accepted check within ten minutes keeps waiting without a restart", asy
     assert.equal(waits, 1);
     assert.ok(!state.writes.some((path: string) => /\/(draft|ready)$/.test(path)));
   }
+});
+
+test("a lone unassigned final check can recover once, only after its own queue has stalled", async () => {
+  const { io, state, checkJobs } = queuedFullCheck("in_progress", 30 * 60_000);
+  const at = (minutes: number) => new Date(state.now - minutes * 60_000).toISOString();
+  const earlier = { ...preliminaryJob, completed_at: at(12), labels: ["build"] };
+  const gate = {
+    name: "check",
+    status: "queued",
+    runner_id: 0,
+    runner_name: "",
+    created_at: at(11),
+    labels: ["build"],
+  };
+  const skipped = { name: "draft", status: "completed", conclusion: "skipped" };
+  const { api } = io;
+  let extra = 0;
+  io.api = async (path, body, method) => {
+    const response = await api(path, body, method);
+    if (response.jobs) response.total_count = response.jobs.length + extra;
+    return response;
+  };
+  for (const jobs of [
+    [gate],
+    [skipped, gate],
+    [earlier, gate, gate],
+    [earlier, gate, { ...earlier, status: "in_progress" }],
+    [earlier, { ...gate, status: "waiting" }],
+    [earlier, { ...gate, runner_id: 17 }],
+    [earlier, { ...gate, runner_name: "assigned" }],
+    [earlier, { ...gate, created_at: at(10) }],
+    [earlier, { ...gate, labels: ["other"] }],
+    [earlier, { ...gate, created_at: undefined }],
+    [{ ...earlier, completed_at: at(3) }, gate],
+    [
+      { ...earlier, completed_at: at(11) },
+      { ...gate, created_at: at(12) },
+    ],
+    [{ ...earlier, conclusion: "failure" }, gate],
+  ]) {
+    checkJobs.set(10, jobs);
+    assert.equal(await fullCheck("head", config, io), "waiting");
+  }
+  checkJobs.set(10, [earlier, skipped, gate]);
+  extra = 1;
+  assert.equal(await fullCheck("head", config, io), "waiting");
+  extra = 0;
+  Object.assign(state.checkRuns[0], { run_attempt: 2 });
+  assert.equal(await fullCheck("head", config, io), "waiting");
+  Object.assign(state.checkRuns[0], { run_attempt: 1 });
+  assert.equal(await fullCheck("head", config, io), "stalled");
+  io.wait = async () => {
+    assert.ok(state.writes.includes("pulls/1/ready"));
+    assert.equal(state.merges, 0);
+    state.checkRuns.push({ ...run(11, "head"), event: "pull_request" });
+    checkJobs.set(11, [passedJob]);
+  };
+  assert.equal((await deliver("example/app", 1, io)).merged, "merged");
+  assert.deepEqual(
+    state.writes.filter((path: string) => /\/(draft|ready)$/.test(path)),
+    ["pulls/1/draft", "pulls/1/ready"],
+  );
 });
 
 test("an old check with a queued required job keeps waiting for a machine without a restart", async () => {
