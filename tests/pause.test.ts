@@ -5,7 +5,9 @@
 // before the pause, or an answer that came during it, is handed out while paused or lost; a recheck that comes due while
 // its rule is paused is handed out or lost; a pause is forgotten when the
 // projection is rebuilt from the log; running now doesn't go through the queue, isn't marked as the owner's, waits out a
-// retry backoff, runs a paused rule, or takes a subject no event could carry; an unknown rule is accepted; pausing again
+// retry backoff, runs a paused rule, or takes a subject no event could carry; a manual round queued while a round is
+// going loses its mark and waits out the failed round's backoff when that round fails into it; an unknown rule is
+// accepted; pausing again
 // with nothing new adds a fact or restarts the pause's clock. A resume doesn't say which pause it lifted; a replay hands
 // the rule anything but the events its pause skipped as they came, hands one over twice, goes ahead while the rule is
 // still paused, changes the event's own record, keeps it from another rule its pause also skipped it for, or leaves no
@@ -208,6 +210,41 @@ test("running now doesn't wait out a retry, and isn't for a paused or unknown ru
   assert.throws(() => resume("没有的", at(5)), /没有这条规则/);
   assert.throws(() => pause("每周清理", {}, at(5)), /别处/);
   resume("早报", at(6));
+});
+
+test("a manual run queued while a round is going goes at once when that round fails into it", () => {
+  clean();
+  heartbeat("w1", [], at(0));
+  ingest("app", { id: "manual-merge", type: "feedback.new", subject: "#12" }, at(0));
+  const running = claim("w1", at(1))!;
+  const manual = execute("runRule", ["意见", "owner", { subject: "#12" }], at(1));
+  assert.notEqual(manual.run, running.run, "the running round leaves the manual one queued");
+  finish(running.run, running.token, { outcome: "failed", error: "网络断了" }, at(2));
+  const merged = stateOf(at(2)).runs.find((r: any) => r.id === running.run)!;
+  assert.equal(merged.manual, true, "the waiting manual round keeps its mark");
+  assert.deepEqual(
+    merged.events.map((e: any) => e.type).sort(),
+    ["feedback.new", "run.manual"],
+    "its event is carried into the retried round",
+  );
+  assert.equal(
+    claim("w1", at(3))?.run,
+    running.run,
+    "the owner's run goes at once instead of waiting out the failed round's backoff",
+  );
+});
+
+test("the third failure reports the immediate retry requested while the run was busy", () => {
+  clean();
+  heartbeat("w1", [], at(0));
+  ingest("app", { id: "manual-third", type: "feedback.new", subject: "#12" }, at(0));
+  for (const minute of [1, 7, 18]) {
+    const job = claim("w1", at(minute))!;
+    if (minute === 18) execute("runRule", ["意见", "owner", { subject: "#12" }], at(minute));
+    finish(job.run, job.token, { outcome: "failed", error: "网络断了" }, at(minute + 1));
+  }
+  assert.equal(claim("w1", at(19))?.attempt, 4);
+  assert.match(all<{ text: string }>("SELECT text FROM cards")[0].text, /10:19 会自动再试/);
 });
 
 test("a replay hands the rule the very events its pause skipped, each once, after the pause is lifted", () => {

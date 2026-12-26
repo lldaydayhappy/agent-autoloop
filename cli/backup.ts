@@ -135,9 +135,15 @@ async function restoreUnlocked(home: string, source: string) {
     rmSync(staged, { recursive: true, force: true });
     throw error;
   }
-  // The WAL belongs to the file that's leaving: a stale one next to the restored database would be applied to it. A file the
-  // backup doesn't have stays as it is.
-  const replaced = [DB, `${DB}-wal`, `${DB}-shm`, ...FILES.filter((name) => existsSync(path.join(staged, name)))];
+  // The WAL and rollback journal belong to the file that's leaving: a stale one next to the restored database would be
+  // applied to it. A file the backup doesn't have stays as it is.
+  const replaced = [
+    DB,
+    `${DB}-journal`,
+    `${DB}-wal`,
+    `${DB}-shm`,
+    ...FILES.filter((name) => existsSync(path.join(staged, name))),
+  ];
   mkdirSync(safety, { mode: 0o700 });
   const installed: string[] = [];
   try {

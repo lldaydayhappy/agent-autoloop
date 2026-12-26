@@ -1,6 +1,6 @@
 // Failure modes: a backup or its check fails on a real hub's database, whose indexes call functions only the hub has; a backup
 // is reported as complete without the master key needed to restore it; a backup taken while the hub runs misses what's in
-// the WAL; a restore leaves the old WAL beside the new database, or drops what's only in the WAL of the folder it reads;
+// the WAL; a restore leaves the old WAL or rollback journal beside the new database, or drops what's only in the WAL of the folder it reads;
 // a broken master.key or database is restored; a failed restore leaves new files behind or loses what it replaced,
 // its WAL included; a restore killed while copying leaves a home without its database, key or config; a database too broken to read
 // stops the restore that would replace it; an empty database is taken for a backup and put in place of a working home; a
@@ -194,6 +194,16 @@ test("a folder with a WAL beside its database restores what's only in the WAL", 
   const target = folder();
   await restore(target, source);
   assert.equal(rows(join(target, "hub.db")), 2);
+});
+
+test("a restore moves an old rollback journal to safety with the database it belongs to", async () => {
+  const source = folder();
+  withWal(source);
+  const target = folder();
+  writeFileSync(join(target, "hub.db-journal"), "old journal");
+  const { safety } = await restore(target, source);
+  assert.ok(!existsSync(join(target, "hub.db-journal")), "the old journal doesn't stay beside the restored database");
+  assert.equal(readFileSync(join(safety, "hub.db-journal"), "utf8"), "old journal", "it is kept with what it replaced");
 });
 
 test("a restore that fails halfway puts everything back, the WAL with its database", async () => {
