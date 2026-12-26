@@ -67,7 +67,7 @@ test("what doesn't decide what's stored can change without a rebuild", () => {
   for (const [file, before, after] of [
     ["host/runtime.ts", "export const listKeys", "// a comment\nexport const listKeys"],
     ["host/runtime.ts", "const { problem } = reloadRules();", 'const { problem } = reloadRules(); void "other work";'],
-    ["kernel/decide.ts", "const MAX_ATTEMPTS = 10;", "const MAX_ATTEMPTS = 11;"],
+    ["kernel/runs.ts", "const MAX_ATTEMPTS = 10;", "const MAX_ATTEMPTS = 11;"],
     ["host/state.ts", 'summary error usage"', 'summary error usage extra"'],
   ] as const) {
     assert.equal(formatWith(file, before, after), usual, `${file}: ${after}`);

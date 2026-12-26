@@ -624,6 +624,41 @@ test("a review-only PR whose labels only partly came off is never merged by the 
     assert.ok(!state.statuses.some((s: any) => s.context === "my-review"));
   }
 });
+test("the merge lock revalidates unnamed exemptions before posting review credit", async () => {
+  const { io, state } = fixture();
+  const events: string[] = [];
+  io.withMergeLock = async (fn) => {
+    events.push("locked");
+    return fn();
+  };
+  io.review = async () => {
+    events.push("review");
+    return ++state.reviewed === 1 ? { exempt: null } : [];
+  };
+  io.verifyReview = async () => {
+    events.push("verify");
+    assert.equal(latest(state, "my-review"), undefined);
+    return [];
+  };
+  assert.equal((await deliver(config.repo, 1, io)).merged, "merged");
+  assert.deepEqual(events, ["review", "locked", "verify", "review", "verify"]);
+  assert.equal(latest(state, "my-review").description, "此提交审查通过，完整检查通过");
+  assert.equal(state.merges, 1);
+});
+
+test("a review-only request during final verification takes precedence over the green check", async () => {
+  const { io, state } = fixture();
+  io.withMergeLock = (fn) => fn();
+  io.verifyReview = async () => {
+    state.pr.labels.push({ name: "deliver-review" });
+    return [];
+  };
+  assert.equal((await deliver(config.repo, 1, io)).reviewOnly, true);
+  assert.equal(state.reviewed, 2);
+  assert.equal(state.merges, 0);
+  assert.equal(latest(state, "my-review"), undefined);
+});
+
 test("a different client merging during checks is followed without a second merge call", async () => {
   const { io, state } = fixture();
   const api = io.api;
@@ -1021,6 +1056,30 @@ test("a finished check that can never pass is not waited on as one still running
   }
 });
 
+test("a lost recovery response cannot let the draft's successful run authorize merging on retry", async () => {
+  const { io, state, checkJobs, jobsRead } = queuedFullCheck();
+  const { api } = io;
+  io.api = async (...args) => {
+    const result = await api(...args);
+    if (args[0] === "pulls/1/draft") {
+      state.checkRuns.push({ ...run(11, "head"), event: "pull_request" });
+      checkJobs.set(11, [passedJob]);
+    }
+    if (args[0] === "pulls/1/ready") throw new Error("lost ready");
+    return result;
+  };
+  await assert.rejects(deliver(config.repo, 1, io), /lost ready/);
+  assert.deepEqual(io.checkRecovery, { head: "head", after: 11 });
+  io.wait = async () => {
+    assert.equal(state.merges, 0);
+    state.checkRuns.push({ ...run(12, "head"), event: "pull_request" });
+    checkJobs.set(12, [passedJob]);
+  };
+  assert.equal((await deliver(config.repo, 1, io)).merged, "merged");
+  assert.deepEqual(jobsRead, [10, 12]);
+  assert.equal(state.merges, 1);
+});
+
 test("the next delivery round remembers the restart only for the same head", async () => {
   const { io, state } = queuedFullCheck();
   state.checkRuns[0].id = 12;
@@ -1318,7 +1377,7 @@ test("a project that does not follow main still syncs a branch that starts behin
 });
 
 test("withMergeLock leaves review, initial check and Ship outside the per-repo lock", async () => {
-  const { io, state } = fixture();
+  const { io } = fixture();
   const events: string[] = [];
   let locked = false;
   io.withMergeLock = async (fn) => {
@@ -1397,4 +1456,50 @@ test("check and release wait for a replacement after a long unassigned cancellat
   };
   assert.equal((await waitLive("merged", config, io))?.phase, "live");
   assert.equal(await fullCheck("merged", config, io), "passed");
+});
+
+test("an independent required check gates both ordinary and administrator merges on the latest result", async () => {
+  const required = "notes / notes";
+  assert.throws(() => settings({ ...config, check: { required: "  " } }));
+  const success = {
+    id: 8,
+    started_at: "2026-01-02T00:00:00Z",
+    name: required,
+    head_sha: "head",
+    status: "completed",
+    conclusion: "success",
+    app: { slug: "github-actions" },
+  };
+  for (const admin of [true, false]) {
+    const { io, state } = fixture();
+    const api = io.api;
+    io.descriptionSince = async () => Date.parse("2026-01-01T00:00:00Z");
+    const cfg = { ...config, check: { ...config.check, required }, admin_merge: admin ? ["owner"] : [] };
+    let latest: any = { ...success, id: 9, conclusion: "failure" };
+    io.api = async (path, ...args) => {
+      if (path.startsWith("contents/ops/delivery.json"))
+        return { content: Buffer.from(JSON.stringify(cfg)).toString("base64") };
+      if (path.startsWith("commits/head/check-runs?")) {
+        assert.match(path, /check_name=notes%20%2F%20notes/);
+        return { check_runs: [success, latest] };
+      }
+      return api(path, ...args);
+    };
+    io.withMergeLock = async (fn) => fn();
+    await assert.rejects(deliver(config.repo, 1, io), /notes \/ notes/);
+    assert.equal(state.merges, 0);
+    assert.ok(!state.writes.some((p: string) => p.includes("rerun")));
+    let waits = 0;
+    latest = { ...success, id: 10, started_at: "2025-12-30T00:00:00Z" };
+    await assert.rejects(deliver(config.repo, 1, io), /still waiting/);
+    assert.equal(state.merges, 0);
+    latest = { ...success, id: 10, status: "queued", conclusion: null };
+    io.wait = async () => {
+      assert.equal(++waits, 1);
+      latest = { ...success, id: 10 };
+    };
+    await deliver(config.repo, 1, io);
+    assert.equal(waits, 1);
+    assert.equal(state.merges, 1);
+  }
 });

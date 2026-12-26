@@ -30,10 +30,27 @@ export function limitOf(view: View, agent: string, now: number): Row | null {
   return row && Date.parse(row.until) > now ? row : null;
 }
 
-export function takerOf(view: View, rule: Rule, run: Row, now: number, rules = configuration(view)): string | null {
-  const free = lineupOf(rules, rule.to).filter((agent) => !limitOf(view, agent, now));
-  if ((run.session ?? run.resume) && free.includes(run.agent)) return run.agent;
-  return free[0] ?? (run.manual ? rule.to : null);
+/** The first available fallback, preferring the agent with this session. A manual run may try even a held agent.
+ * Keep that override separate from availability: it must not release other runs waiting for the first reset. */
+export function assignment(view: View, rules: Rules, rule: Rule, run: Row, now: number) {
+  const lineup = lineupOf(rules, rule.to);
+  let firstReset = Infinity;
+  let free: string | null = null;
+  for (const agent of lineup) {
+    const hold = limitOf(view, agent, now);
+    if (hold) firstReset = Math.min(firstReset, Date.parse(hold.until));
+    else if (!free || ((run.session ?? run.resume) && run.agent === agent)) free = agent;
+  }
+  return { lineup, free, taker: free ?? (run.manual ? rule.to : null), resetAt: free ? null : firstReset };
+}
+
+/** Both the queue and the offline watch follow pauses and fallback routing, even before the next tick. */
+export function candidate(view: View, rules: Rules, run: Row, now: number) {
+  if (Date.parse(run.not_before) > now) return null;
+  const rule = rules && ruleOf(rules, run.rule);
+  if (!rule || pauseOf(view, rule, now)) return null;
+  const { taker } = assignment(view, rules, rule, run, now);
+  return taker ? { rule, agent: taker } : null;
 }
 
 export const workerOf = (view: View, run: Row) => configuration(view, run.rules_version).agents[run.agent]?.worker;
@@ -41,25 +58,25 @@ export function agentsOf(view: View, worker: string) {
   const agents = Object.entries(configuration(view).agents);
   return agents.filter(([, agent]) => agent.worker === worker).map(([id]) => id);
 }
-export const workers = (view: View) =>
-  new Set([
-    ...Object.values(configuration(view)?.agents ?? {}).map((agent) => agent.worker),
-    ...rows(view, "runs", { state: "claimed" }).map((run) => workerOf(view, run)!),
-  ]);
 
-/** What a worker's agents have on: runs in hand and runs ready to be claimed. */
-export function waitingOn(view: View, worker: string, now: number) {
+export const activeRuns = (view: View) => rows(view, "runs", { state: ["queued", "claimed"] });
+
+/** Group in one pass. Keep configured worker order, then workers left only in old claims, and run id order within each. */
+export function workByWorker(view: View, now: number, runs: Row[]) {
   const rules = configuration(view);
-  const readyFor = (run: Row) => {
-    if (Date.parse(run.not_before) > now) return null;
-    const rule = rules && ruleOf(rules, run.rule);
-    if (!rule || pauseOf(view, rule, now)) return null;
-    const agent = takerOf(view, rule, run, now, rules);
-    return agent ? rules.agents[agent]?.worker : null;
-  };
-  return rows(view, "runs", { state: ["queued", "claimed"] }).filter(
-    (run) => (run.state === "claimed" ? workerOf(view, run) : readyFor(run)) === worker,
-  );
+  const waiting = new Map<string, Row[]>();
+  for (const { worker } of Object.values(rules?.agents ?? {})) waiting.set(worker, []);
+  for (const run of runs) {
+    if (run.state === "claimed") {
+      const worker = workerOf(view, run)!;
+      if (!waiting.has(worker)) waiting.set(worker, []);
+      waiting.get(worker)!.push(run);
+    } else {
+      const next = candidate(view, rules, run, now);
+      if (next) waiting.get(rules.agents[next.agent]?.worker)?.push(run);
+    }
+  }
+  return waiting;
 }
 
 export function eventsOf(view: View, runId: number) {
@@ -85,8 +102,8 @@ export function askedAbout(view: View, runId: number | null, seen = new Set<numb
   return [...new Set(ids)];
 }
 
-export function sourceOf(view: View, runId: number) {
-  const sources = [...new Set(eventsOf(view, runId).map((event) => event.source))];
+export function sourceOf(events: Row[]): string | null {
+  const sources = [...new Set(events.map((event) => event.source))];
   return sources.length === 1 ? sources[0] : null;
 }
 
@@ -110,7 +127,7 @@ export function eventOutcome(view: View, source: string, id: number) {
     event: event.id,
     ...routingOf(event),
     runs: runs.map((run) => {
-      const own = sourceOf(view, run.id) === source;
+      const own = sourceOf(eventsOf(view, run.id)) === source;
       const sent = (JSON.parse(run.emitted ?? "[]") as number[]).map((id) => view.get("events", id)!);
       return {
         run: run.id,
@@ -136,8 +153,7 @@ export function eventOutcome(view: View, source: string, id: number) {
 }
 
 /** The cards a run may close: open before it was claimed, from the same source and group. */
-export function openInScope(view: View, run: Row) {
-  const source = sourceOf(view, run.id);
+export function openInScope(view: View, run: Row, source: string | null) {
   if (!source || !run.claimed_at) return [];
   return rows(view, "cards", { state: "open", grp: run.grp, source }).filter(
     (card) => card.created_at <= run.claimed_at,
@@ -169,15 +185,21 @@ export function cardView(card: Row, env: Environment, ref: string | null = null,
   };
 }
 
-export function jobOf(view: View, run: Row, env: Environment): Job {
-  const rules = configuration(view, run.rules_version);
-  const { name, cwd, skill, prompt, title, emits, tags } = ruleOf(rules, run.rule)!;
-  const { maxActive: _maxActive, fallback: _fallback, ...agent } = rules.agents[run.agent];
+/** Session migration and the job itself must follow the same answers and timers, scoped by both lane and rule. */
+export function wakeupsOf(view: View, run: Row) {
   const events = eventsOf(view, run.id);
   const eventIds = events.map((event) => event.id);
   const thread = { rule: run.rule, lane: run.lane };
   const answers = rows(view, "cards", { ...thread, answer_event: eventIds });
   const timers = rows(view, "timers", { ...thread, event_id: eventIds });
+  return { events, eventIds, thread, answers, timers };
+}
+
+export function jobOf(view: View, run: Row, env: Environment): Job {
+  const rules = configuration(view, run.rules_version);
+  const { name, cwd, skill, prompt, title, emits, tags, doneRequiresReceipt } = ruleOf(rules, run.rule)!;
+  const { maxActive: _maxActive, fallback: _fallback, ...agent } = rules.agents[run.agent];
+  const { events, thread, answers, timers } = wakeupsOf(view, run);
   const waiting = rows(view, "timers", { ...thread, event_id: null });
   const decided = ["decided", "done"]
     .flatMap((state) => rows(view, "cards", { ...thread, state }, 20, true))
@@ -194,7 +216,7 @@ export function jobOf(view: View, run: Row, env: Environment): Job {
     run: run.id,
     token: credential(env, "run", run.id, run.issued),
     attempt: run.attempts + 1,
-    rule: { name, cwd, skill, prompt, title, emits },
+    rule: { name, cwd, skill, prompt, title, emits, doneRequiresReceipt },
     agent: { ...agent, id: run.agent },
     session: run.session ?? run.resume,
     askFirst: rules.askFirst,
@@ -224,7 +246,7 @@ export function jobOf(view: View, run: Row, env: Environment): Job {
       ),
       timers: timers.map(timerView),
       waiting: waiting.sort((a, b) => a.at.localeCompare(b.at)).map(timerView),
-      open: openInScope(view, run).map(({ id, title, text, created_at }) => ({
+      open: openInScope(view, run, sourceOf(events)).map(({ id, title, text, created_at }) => ({
         card: id,
         title,
         text,

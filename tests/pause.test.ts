@@ -321,10 +321,12 @@ test("a replay that merges into an already queued run stays out of that run's st
     runsOf("意见").map((run) => run.id),
     [queued.id],
   );
-  assert.deepEqual(
-    eventOutcome(getView(), "app", second)!.runs.map((run) => run.run),
-    [queued.id],
-  );
+  for (const event of [first, second]) {
+    assert.deepEqual(
+      eventOutcome(getView(), "app", event)!.runs.map((run) => run.run),
+      [queued.id],
+    );
+  }
   const story = formatWhy(queued.id, why(queued.id));
   assert.equal((story.match(/触发事件/g) ?? []).length, 1, story);
   assert.doesNotMatch(story, /本人补跑暂停时跳过的事件/);

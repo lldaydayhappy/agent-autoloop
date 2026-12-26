@@ -1,5 +1,5 @@
 // POSIX modes do not protect Windows secrets. A private directory gives new files only the owner's and SYSTEM's access.
-import { chmodSync, mkdirSync } from "node:fs";
+import { chmodSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { powershell, psQuote } from "./command.ts";
 
 export function privateDirectory(directory: string) {
@@ -19,4 +19,10 @@ export function privateDirectory(directory: string) {
     }
     [IO.Directory]::SetAccessControl($folder, $acl)
   `);
+}
+
+/** Publish a complete private file in one rename. The caller owns the directory and serializes writes. */
+export function writePrivate(file: string, contents: string) {
+  writeFileSync(`${file}.tmp`, contents, { mode: 0o600 });
+  renameSync(`${file}.tmp`, file);
 }

@@ -142,6 +142,40 @@ function runReads(hub: Hub, type: string, ...args: unknown[]) {
   }
 }
 
+test("deadlines and sweeps each read the active queue once, regardless of how many workers share it", () => {
+  const agents = { ...rules.agents };
+  for (let i = 0; i < 32; i++) agents[`extra${i}`] = { ...agents.a1, worker: `idle${i}` };
+  const hub = new Hub({ ...rules, agents });
+  hub.queue(20);
+  const job = hub.act("claimNext", "w1", "held");
+  assert.equal(runReads(hub, "heartbeat", "w1", [job.run]).reads, 1, "one pass for deadlines");
+  assert.equal(runReads(hub, "tick").reads, 2, "one pass to sweep, one for deadlines");
+});
+
+test("a worker retained only by an old claim keeps its own deadline in the original worker order", () => {
+  const hub = new Hub();
+  hub.queue(2);
+  const job = hub.act("claimNext", "w1", "held");
+  const agents = Object.fromEntries(
+    Object.entries(rules.agents).map(([id, agent]) => [id, { ...agent, worker: "new" }]),
+  );
+  const update = decide(hub.view, { type: "rules", args: [{ ...rules, agents }] }, hub.now, environment);
+  const offline = update.facts[0].changes.filter(({ table, row }) => table === "due" && row?.kind === "offline");
+  assert.deepEqual(
+    offline.map(({ row }) => row!.key),
+    ["new"],
+    "the old worker deadline is unchanged",
+  );
+  hub.view = evolve(hub.view, update.facts);
+  hub.now += 11 * 60_000;
+  hub.act("tick");
+  assert.deepEqual(
+    rows(hub.view, "cards").map((card) => card.key),
+    ["worker:new:offline:never", "worker:w1:offline:never"],
+  );
+  assert.equal(hub.view.get("runs", job.run)!.state, "claimed");
+});
+
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
 

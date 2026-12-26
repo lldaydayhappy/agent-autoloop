@@ -824,12 +824,12 @@ test("a failed round in between does not re-review an unanswered commit, and sig
   assert.equal(timesReviewed(), 1);
   assert.equal(lastStatus("my-review").state, "failure");
   assert.match(third, /第 1 条还没有写处理决定/);
-  // Once the lead signs off 不改 with a reason on the same commit, no dummy commit or second review is required.
+  // Once the lead signs off 不采纳 with a reason on the same commit, no dummy commit or second review is required.
   const written = JSON.parse(readFileSync(bodies, "utf8"));
   const key = "repos/example/app/pulls/8";
   writeFileSync(
     bodies,
-    JSON.stringify({ ...written, [key]: written[key].replace(/处理：$/m, "处理：不改，已核实是预期行为") }),
+    JSON.stringify({ ...written, [key]: written[key].replace(/处理：$/m, "处理：不采纳，已核实是预期行为") }),
   );
   answers(delivering(openPr));
   const fourth = await run("example/app", about(8), true).catch((error) => error.message);

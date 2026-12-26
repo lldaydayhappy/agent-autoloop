@@ -1,7 +1,7 @@
 // The next moment each thing needs the clock: schedules, reviews, retries, card resends, a worker gone quiet, a lease
 // run out. The shell keeps one timer, for the earliest of them, so nothing has to poll.
 import { rows, type Row, type View } from "./evolve.ts";
-import { configuration, waitingOn, workers } from "./query.ts";
+import { activeRuns, configuration, workByWorker } from "./query.ts";
 
 export const MINUTE = 60_000;
 /** A worker seen this recently is really there, so a run it has stopped mentioning has really gone quiet. */
@@ -21,12 +21,32 @@ export const SEEN_EVERY = MINUTE;
  * The card about a worker gone away, and whether it has said all there is to say: it's still open, or the owner closed it
  * after everything now waiting had come in. Anything newer is news, or one closed card would hide it until the worker's back.
  */
-export function offlineCard(view: View, worker: string, waiting: Row[]) {
-  const seen = view.get("seen", `worker:${worker}`);
+function offlineCard(view: View, worker: string, seen: Row | undefined, waiting: Row[]) {
+  if (!waiting.length) return null;
   const key = `worker:${worker}:offline:${seen ? seen.seen_at : "never"}`;
   const card = rows(view, "cards", { key }, 1, true)[0];
-  const told = card && (card.state === "open" || waiting.every((run) => run.created_at <= card.closed_at));
-  return { key, told };
+  if (card && (card.state === "open" || waiting.every((run) => run.created_at <= card.closed_at))) return null;
+  const since = Date.parse(seen?.seen_at ?? waiting[0].created_at);
+  return { key, since, until: since + OFFLINE_AFTER };
+}
+
+/** The sweep and its alarm use identical boundaries. A lease expires only on a worker that's still checking in.
+ * Keep the limit itself here. Only the alarm rounds up to the first whole millisecond strictly after it. */
+export function* workerWatch(view: View, now: number, runs = activeRuns(view)) {
+  for (const [worker, waiting] of workByWorker(view, now, runs)) {
+    const seen = view.get("seen", `worker:${worker}`);
+    const freshUntil = seen ? Date.parse(seen.seen_at) + WORKER_FRESH : -Infinity;
+    const fresh = now <= freshUntil;
+    const leases: { run: Row; until: number }[] = [];
+    if (fresh) {
+      for (const run of waiting) {
+        if (run.state !== "claimed") continue;
+        const until = Date.parse(run.seen_at) + RUN_LEASE;
+        if (until < freshUntil) leases.push({ run, until });
+      }
+    }
+    yield { worker, fresh, leases, waiting, seen, offline: offlineCard(view, worker, seen, waiting) };
+  }
 }
 
 export function deadlines(view: View, now: number) {
@@ -44,7 +64,9 @@ export function deadlines(view: View, now: number) {
   }
   for (const limit of rows(view, "limits")) add("limit", limit.agent, Date.parse(limit.until));
   for (const timer of rows(view, "timers", { event_id: null })) add("later", String(timer.id), Date.parse(timer.at));
-  for (const run of rows(view, "runs", { state: "queued" })) {
+  const runs = activeRuns(view);
+  for (const run of runs) {
+    if (run.state !== "queued") continue;
     const notBefore = Date.parse(run.not_before);
     if (notBefore > now) add("retry", String(run.id), notBefore);
   }
@@ -52,19 +74,9 @@ export function deadlines(view: View, now: number) {
     const notBefore = Date.parse(delivery.not_before);
     if (notBefore > now) add("delivery", `${delivery.card_id}:${delivery.channel}`, notBefore);
   }
-  for (const worker of workers(view)) {
-    const seen = view.get("seen", `worker:${worker}`);
-    const waiting = waitingOn(view, worker, now);
-    if (!waiting.length) continue;
-    // The sweep acts strictly after each limit, hence the extra millisecond.
-    if (!offlineCard(view, worker, waiting).told) {
-      add("offline", worker, Math.max(now, Date.parse(seen?.seen_at ?? waiting[0].created_at) + OFFLINE_AFTER + 1));
-    }
-    if (!seen || now - Date.parse(seen.seen_at) > WORKER_FRESH) continue;
-    for (const run of waiting.filter((run) => run.state === "claimed")) {
-      const at = Math.max(now, Date.parse(run.seen_at) + RUN_LEASE + 1);
-      if (at <= Date.parse(seen.seen_at) + WORKER_FRESH) add("lease", String(run.id), at);
-    }
+  for (const { worker, leases, offline } of workerWatch(view, now, runs)) {
+    if (offline) add("offline", worker, Math.max(now, offline.until + 1));
+    for (const { run, until } of leases) add("lease", String(run.id), Math.max(now, until + 1));
   }
   return due;
 }

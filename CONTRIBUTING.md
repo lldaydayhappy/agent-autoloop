@@ -16,6 +16,18 @@
 
 内核保持零运行时依赖，不连接外部产品。总览页、工作流画布和其他界面属于独立客户端，不放进这个仓库。改协议或核心流程前，先说明具体场景和兼容影响；维护约定见 [AGENTS.md](AGENTS.md)，协议见 [docs/protocol.md](docs/protocol.md)。
 
+## 从哪里改
+
+| 要核对的行为 | 入口和边界 |
+|---|---|
+| 事件、运行、卡片、定时 | 从 `kernel/decide.ts` 的处理表进入 `events.ts`、`runs.ts`、`cards.ts` 和 `schedule.ts`。用 `draft.ts` 记录有序变更，由 `decide.ts` 统一更新到期时间。 |
+| 谁可接单、何时再唤醒 | `kernel/query.ts` 负责读视图和判断可接任务，`kernel/due.ts` 计算下一次唤醒。改动时同时核对长轮询、超时和离线提示。 |
+| 当前轮次与重启恢复 | `worker/worker.ts` 调度轮次，`worker/journal.ts` 保存和恢复未交回的工作，`worker/processes.ts` 识别、启动和终止进程。 |
+| 通道与命令行 | 内置通道共用 `host/channels.ts` 领卡和回报送达。命令行在 `cli/arguments.ts` 声明参数和帮助，在 `cli/main.ts` 执行。 |
+| 自动交付 | 从 `plugins/delivery/delivery.ts` 看各阶段顺序。检查结论在 `checks.ts`，审查会话与结果在 `review.ts` 和 `reviewer.ts`。 |
+
+`kernel/evolve.ts` 和 `kernel/credentials.ts` 的文件内容参与存储格式指纹计算。即使只改注释，也要考虑下次启动重建投影的开销。
+
 ## 提交改动
 
 1. 从最新的 `main` 创建分支；外部贡献者使用 Fork。本仓库里的分支只能以 `claude/`、`codex/` 或 `dependabot/` 开头，tag 只用于发布（`v1.2.3`）。Agent 在独立工作树里开发，主目录保留在 `main`。

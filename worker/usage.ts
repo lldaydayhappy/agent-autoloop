@@ -1,8 +1,9 @@
 // A session's running total isn't what a launch used; how far the total rose during the launch is. The launch keeps
 // where the total stood when it began, because a worker that stops after moving this file on reads that launch again.
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { writePrivate } from "../host/files.ts";
 import { HOME } from "../host/home.ts";
 import type { Usage } from "./agents.ts";
 
@@ -28,8 +29,7 @@ export function loadUsage(adapter: string, session: string): Usage | undefined {
 export function saveUsage(adapter: string, session: string, usage: Usage) {
   mkdirSync(DIRECTORY, { recursive: true, mode: 0o700 });
   const target = file(adapter, session);
-  writeFileSync(`${target}.tmp`, JSON.stringify(usage), { mode: 0o600 });
-  renameSync(`${target}.tmp`, target);
+  writePrivate(target, JSON.stringify(usage));
 }
 
 /** With no idea where a total began, or one that fell, what the launch used is unknown: neither nothing nor everything. */

@@ -1,9 +1,10 @@
 // A Windows turn outlives its worker. Its supervisor owns the process tree; this child preserves output and the exit code.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { writePrivate } from "../host/files.ts";
 import { commandLine, POWERSHELL } from "../host/command.ts";
 
 function cachedJob() {
@@ -75,8 +76,7 @@ if (process.argv[2] === "--supervise") {
 } else {
   const { argv, cwd, exit } = JSON.parse(readFileSync(process.argv[2], "utf8"));
   const publish = (code: number) => {
-    writeFileSync(`${exit}.tmp`, String(code), { mode: 0o600 });
-    renameSync(`${exit}.tmp`, exit);
+    writePrivate(exit, String(code));
   };
   // The command line Windows starts has a limit, and a long prompt passed on it reaches it; spawn may throw that at once.
   const said = (error: NodeJS.ErrnoException) =>

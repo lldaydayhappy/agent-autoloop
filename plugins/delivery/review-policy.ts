@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { AGENT, REPO, type Reviewer, type Settings } from "./project.ts";
 
+export const DEFAULT_MODEL = "gpt-6.2-sol";
+export const DEFAULT_EFFORT = "high";
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultra"];
 const MODEL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 export type NamedReviewer = Reviewer & { name: string };
@@ -37,7 +39,7 @@ export function sharedPolicy(value: any): SharedPolicy {
   for (const [agent, plan] of Object.entries(agents)) if (!AGENT.test(agent) || !validPlan(plan)) bad();
   const normalized = Object.fromEntries(
     Object.entries(reviewers).map(([name, raw]) => {
-      const reviewer: any = typeof raw === "string" ? { model: raw, effort: "high" } : raw;
+      const reviewer: any = typeof raw === "string" ? { model: raw, effort: DEFAULT_EFFORT } : raw;
       if (
         !AGENT.test(name) ||
         !isObject(reviewer) ||
@@ -80,13 +82,7 @@ export function selectReview(
 ): NamedReviewer[] {
   if (policy) {
     const listed = agent && Object.hasOwn(policy.agents, agent) ? policy.agents[agent] : undefined;
-    const plan = required
-      ? listed && listed.length
-        ? listed
-        : policy.default
-      : listed !== undefined
-        ? listed
-        : (policy.low_risk ?? policy.default);
+    const plan = required ? (listed?.length ? listed : policy.default) : (listed ?? policy.low_risk ?? policy.default);
     return plan.map((name) => ({
       name,
       ...policy.reviewers[name],
@@ -97,7 +93,6 @@ export function selectReview(
   return reviewer ? [{ name: "codex", ...reviewer }] : [];
 }
 
-const DEFAULT_MODEL = "gpt-6.2-sol";
 const commandPlan = (command: string[]) =>
   `command/${createHash("sha256").update(JSON.stringify(command)).digest("hex")}`;
 
@@ -125,12 +120,12 @@ export function reviewCovers(
   });
 }
 
+// Historical ledgers omit @high. Keep that encoding independent of the configured default.
 export function reviewSignature(reviewers: NamedReviewer[]) {
-  const model = DEFAULT_MODEL;
   return reviewers
-    .map(({ name, model: selected = model, effort = "high", command }) => {
+    .map(({ name, model = DEFAULT_MODEL, effort = DEFAULT_EFFORT, command }) => {
       if (command) return commandPlan(command);
-      return `${name}/${selected}${effort === "high" ? "" : `@${effort}`}`;
+      return `${name}/${model}${effort === "high" ? "" : `@${effort}`}`;
     })
     .join(" + ");
 }

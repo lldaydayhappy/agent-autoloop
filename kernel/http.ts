@@ -5,7 +5,7 @@ import { AuthError, Conflict, InputError, NotFound } from "./errors.ts";
 import { iso, type Row, type View } from "./evolve.ts";
 import { agentsOf, cancels, cardView, configuration, eventOutcome } from "./query.ts";
 import { eventRule, ruleOf } from "./rules.ts";
-import { isAsk, MAX_BODY, zonedTime } from "../protocol/validate.ts";
+import { DELIVERY_REF, isAsk, MAX_BODY, zonedTime } from "../protocol/validate.ts";
 
 export type Services = {
   now(): number;
@@ -57,8 +57,9 @@ async function readText(request: Request) {
   }
 }
 
-async function readJson(request: Request) {
+async function readJson(request: Request, allowEmpty = false) {
   const text = await readText(request);
+  if (allowEmpty && !text.trim()) return {};
   try {
     return JSON.parse(text);
   } catch {
@@ -72,6 +73,24 @@ function idOf(value: string | undefined) {
   if (!value || !POSITIVE_ID.test(value) || !Number.isSafeInteger(id)) throw new InputError("编号不正确");
   return id;
 }
+function beforeId(call: Call) {
+  const before = call.url.searchParams.get("before");
+  return before === null ? undefined : idOf(before);
+}
+
+function decodeName(encoded: string, error: string) {
+  try {
+    return decodeURIComponent(encoded);
+  } catch {
+    throw new InputError(error);
+  }
+}
+
+function checkFields(given: object, allowed: string[]) {
+  const unknown = Object.keys(given).filter((field) => !allowed.includes(field));
+  if (unknown.length) throw new InputError(`不认识的字段：${unknown.join("、")}`);
+}
+
 function statusOf(error: unknown) {
   if (error instanceof TooLarge) return 413;
   if (error instanceof InputError) return 400;
@@ -169,35 +188,49 @@ function askAsTask(call: Call, worker: string, input: Record<string, any>) {
   return json(act(call, "ask", taskOf(call, worker, input.task).name, input.ask));
 }
 
-async function work(call: Call) {
-  const { services, request, url, token } = call;
+/** Recheck the key against the current view on every wake, including the final poll. An aborted request must never
+ * acquire a job or a delivery lease. Workers still see cancellations when they report zero capacity. */
+async function poll(
+  call: Call,
+  kind: "worker" | "channel",
+  read: (aborted: boolean) => { ready: boolean; body: object },
+) {
+  const {
+    services,
+    request: { signal },
+    token,
+  } = call;
+  const until = waitUntil(call);
+  for (;;) {
+    if (!whose(services.view(), kind, token)) throw new AuthError("密钥已失效");
+    const { ready, body } = read(signal.aborted);
+    if (ready || services.now() >= until || signal.aborted) return json(body);
+    await services.wait(until, signal);
+  }
+}
+
+function work(call: Call) {
+  const { services, url } = call;
   const worker = requireKey(call, "worker");
   const claim = url.searchParams.get("claim") ?? "";
   if (!claim || [...claim].length > 200) throw new InputError("claim 是这次领活的编号，最多 200 字");
   const running = (url.searchParams.get("running") ?? "").split(",").filter((id) => POSITIVE_ID.test(id));
   act(call, "heartbeat", worker, running.map(Number));
-  const until = waitUntil(call);
-  for (;;) {
-    if (!whose(services.view(), "worker", token)) throw new AuthError("密钥已失效");
-    const wantsWork = !request.signal.aborted && url.searchParams.get("capacity") !== "0";
-    const job = wantsWork ? act(call, "claimNext", worker, claim) : null;
+  const capacity = url.searchParams.get("capacity") !== "0";
+  return poll(call, "worker", (aborted) => {
+    const job = capacity && !aborted ? act(call, "claimNext", worker, claim) : null;
     const cancel = cancels(services.view(), worker);
-    if (job || cancel.length || services.now() >= until || request.signal.aborted) return json({ job, cancel });
-    await services.wait(until, request.signal);
-  }
+    return { ready: !!job || cancel.length > 0, body: { job, cancel } };
+  });
 }
 
-async function nextCard(call: Call) {
-  const { services, request, token } = call;
+function nextCard(call: Call) {
   const channel = requireKey(call, "channel");
-  const until = waitUntil(call);
   act(call, "channelSeen", channel);
-  for (;;) {
-    if (!whose(services.view(), "channel", token)) throw new AuthError("密钥已失效");
-    const card = request.signal.aborted ? null : act(call, "nextCard", channel);
-    if (card || services.now() >= until || request.signal.aborted) return json({ card });
-    await services.wait(until, request.signal);
-  }
+  return poll(call, "channel", (aborted) => {
+    const card = aborted ? null : act(call, "nextCard", channel);
+    return { ready: !!card, body: { card } };
+  });
 }
 
 async function cardAction(call: Call, id: number, action: string) {
@@ -216,13 +249,11 @@ async function cardAction(call: Call, id: number, action: string) {
     return json(act(call, "answer", id, { choice: given?.choice, text: given?.text, ...who }));
   }
   if (!Number.isSafeInteger(given?.version) || given.version < 1) throw new InputError("要说明是哪个版本");
-  const allowed = action === "delivered" ? ["version", "ref"] : ["version", "error"];
-  const unknown = Object.keys(given).filter((field) => !allowed.includes(field));
-  if (unknown.length) throw new InputError(`不认识的字段：${unknown.join("、")}`);
+  checkFields(given, action === "delivered" ? ["version", "ref"] : ["version", "error"]);
   if (action === "delivered") {
     const ref = given.ref ?? null;
-    if (ref !== null && (typeof ref !== "string" || [...ref].length > 500)) {
-      throw new InputError("消息编号必须是字符串，最多 500 字");
+    if (ref !== null && (typeof ref !== "string" || [...ref].length > DELIVERY_REF)) {
+      throw new InputError(`消息编号必须是字符串，最多 ${DELIVERY_REF} 字`);
     }
     act(call, action, channel, id, given.version, ref);
   } else {
@@ -235,42 +266,23 @@ async function cardAction(call: Call, id: number, action: string) {
   return json({ ok: true });
 }
 
-const CONTROL_FIELDS: Record<string, string[]> = {
-  pause: ["reason", "until"],
-  resume: [],
-  run: ["subject", "reason"],
-  replay: ["since"],
-};
-const CONTROL_INPUTS: Record<string, string> = {
-  pause: "pauseRule",
-  resume: "resumeRule",
-  run: "runRule",
-  replay: "replayRule",
+const CONTROLS: Record<string, { type: string; fields: string[] }> = {
+  pause: { type: "pauseRule", fields: ["reason", "until"] },
+  resume: { type: "resumeRule", fields: [] },
+  run: { type: "runRule", fields: ["subject", "reason"] },
+  replay: { type: "replayRule", fields: ["since"] },
 };
 
 /** Pause, resume, run a rule now, or replay what its pause skipped: the owner's, kept in the log. */
 async function control(call: Call, encoded: string, action: string) {
   const holder = requireKey(call, "owner");
-  let name: string;
-  try {
-    name = decodeURIComponent(encoded);
-  } catch {
-    throw new InputError("名字不正确");
-  }
-  const text = await readText(call.request);
-  let given: unknown = {};
-  try {
-    if (text.trim()) given = JSON.parse(text);
-  } catch {
-    throw new InputError("不是 JSON");
-  }
+  const name = decodeName(encoded, "名字不正确");
+  const given = await readJson(call.request, true);
   if (!given || typeof given !== "object" || Array.isArray(given)) throw new InputError("要是一个 JSON 对象");
-  const unknown = Object.keys(given).filter((field) => !CONTROL_FIELDS[action].includes(field));
-  if (unknown.length) throw new InputError(`不认识的字段：${unknown.join("、")}`);
-  const type = CONTROL_INPUTS[action];
+  const { type, fields } = CONTROLS[action];
+  checkFields(given, fields);
   if (action === "replay") {
-    const { since } = given as Row;
-    const from = zonedTime(since);
+    const from = zonedTime(given.since);
     if (!Number.isFinite(from)) throw new InputError("since 要是带时区的 ISO 时间：补跑从这个时间起暂停时跳过的事件");
     // Picked out here and checked again as they're taken, so what another replay took in between isn't taken twice.
     const events = call.services.skipped(name, iso(from), true).events.map((event) => event.id);
@@ -287,10 +299,7 @@ async function control(call: Call, encoded: string, action: string) {
 
 function state(call: Call) {
   requireKey(call, "owner");
-  const before = call.url.searchParams.get("before");
-  if (before !== null && (!POSITIVE_ID.test(before) || !Number.isSafeInteger(Number(before))))
-    throw new InputError("编号不正确");
-  return json(call.services.state(call.now, before === null ? undefined : Number(before)));
+  return json(call.services.state(call.now, beforeId(call)));
 }
 
 function stream(call: Call) {
@@ -311,12 +320,7 @@ async function route(call: Call): Promise<Response> {
   const key = /^\/v1\/keys\/(source|worker|channel|owner)\/([^/]+)$/.exec(path);
   if (method === "DELETE" && key) {
     requireKey(call, "owner");
-    let name: string;
-    try {
-      name = decodeURIComponent(key[2]);
-    } catch {
-      throw new InputError("密钥名字不正确");
-    }
+    const name = decodeName(key[2], "密钥名字不正确");
     return json({ ok: true, changed: act(call, "removeKey", key[1], name) });
   }
   const link = CARD_LINK.exec(path);
@@ -350,17 +354,15 @@ async function route(call: Call): Promise<Response> {
   if (method === "GET" && path === "/v1/cards/next") return nextCard(call);
   const card = /^\/v1\/cards\/([1-9][0-9]*)\/(delivered|failed|answer|resolve)$/.exec(path);
   if (method === "POST" && card) return cardAction(call, idOf(card[1]), card[2]);
-  const ruleControl = /^\/v1\/rules\/([^/]+)\/(pause|resume|run|replay)$/.exec(path);
-  if (method === "POST" && ruleControl) return control(call, ruleControl[1], ruleControl[2]);
+  const ruleControl = /^\/v1\/rules\/([^/]+)\/([^/]+)$/.exec(path);
+  if (method === "POST" && ruleControl && Object.hasOwn(CONTROLS, ruleControl[2]))
+    return control(call, ruleControl[1], ruleControl[2]);
   if (method === "GET" && path === "/v1/runs") {
     requireKey(call, "owner");
     const named = call.url.searchParams.get("rule");
     if (named === "") throw new InputError("缺规则名");
     const rule = named ?? undefined;
-    const before = call.url.searchParams.get("before");
-    if (before !== null && (!POSITIVE_ID.test(before) || !Number.isSafeInteger(Number(before))))
-      throw new InputError("编号不正确");
-    const page = services.ruleRuns(rule, before === null ? undefined : Number(before));
+    const page = services.ruleRuns(rule, beforeId(call));
     return json({ now: iso(call.now), timezone: call.rules.timezone, ...page });
   }
   if (method === "GET" && path === "/v1/state") return state(call);

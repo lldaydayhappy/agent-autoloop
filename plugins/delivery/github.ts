@@ -7,7 +7,7 @@ import { setTimeout } from "node:timers/promises";
 import type { DeliveryIO, DeliveryReport } from "./delivery.ts";
 import { parseIncludedHttp, readCached, writeCached } from "./etag.ts";
 import { createMergeLock } from "./merge-lock.ts";
-import { git, liveRelease, releaseRequired, REPO } from "./project.ts";
+import { git, liveRelease, releaseRequired, REPO, resolveCommit, type Settings } from "./project.ts";
 import { readSharedPolicy, reviewDelivery } from "./review.ts";
 import { ledger } from "./review-ledger.ts";
 import { cleanupReviewSession, defaultSessionDir } from "./review-sessions.ts";
@@ -26,6 +26,8 @@ export function isGitHubHiccup(error: unknown): boolean {
 export type DeliveryOptions = {
   autoMerge?: boolean;
   toolkit?: string;
+  reviewByAgent?: boolean;
+  riskCommand?: string;
   reviewPolicy?: string;
   reviewStatus?: string;
   report?: DeliveryReport;
@@ -176,14 +178,7 @@ export function createIO(repo: string, folder: string, options: DeliveryOptions 
   const started = Date.now();
   let initialized = false;
   const fetched = new Set<string>();
-  const localCommit = (sha: string) => {
-    if (!initialized || !commitPrefix.test(sha)) return;
-    try {
-      return git(bare, "rev-parse", "--verify", `${sha}^{commit}`);
-    } catch (error) {
-      if ((error as { status?: number }).status !== 128) throw error;
-    }
-  };
+  const localCommit = (sha: string) => (initialized && commitPrefix.test(sha) ? resolveCommit(bare, sha) : undefined);
   const fetchObjects = (...refs: string[]) => {
     if (!initialized) {
       mkdirSync(bare, { recursive: true });
@@ -199,11 +194,8 @@ export function createIO(repo: string, folder: string, options: DeliveryOptions 
   };
   const ancestors = new Map<string, boolean>();
   let reviewer: number | undefined;
-  const review: NonNullable<DeliveryIO["review"]> = (pr, config, main) => checkReview(pr, config, main, false);
-  const verifyReview: NonNullable<DeliveryIO["verifyReview"]> = (pr, config, main) =>
-    checkReview(pr, config, main, true);
   const sessionDir = options.sessionDir ?? defaultSessionDir();
-  async function checkReview(pr: any, config: Parameters<DeliveryIO["review"]>[1], main: string, verifyOnly: boolean) {
+  async function checkReview(pr: any, config: Settings, main: string, verifyOnly: boolean) {
     fetchObjects(main, pr.head.sha);
     const previousHead = ledger(pr.body).rounds.at(-1)?.head;
     if (previousHead && commitSha.test(previousHead) && previousHead !== pr.head.sha) {
@@ -221,6 +213,8 @@ export function createIO(repo: string, folder: string, options: DeliveryOptions 
       statuses: (sha) => pages(repo, `commits/${sha}/statuses?per_page=100`, options.cacheDir),
       policy,
       reviewerId: () => (reviewer ??= Number(gh(["api", "user", "--jq", ".id"]))),
+      reviewByAgent: options.reviewByAgent,
+      riskCommand: options.riskCommand,
       verifyOnly,
       onReview: () => options.report?.("reviewing", pr.head.sha),
       repo,
@@ -232,10 +226,23 @@ export function createIO(repo: string, folder: string, options: DeliveryOptions 
       ? github(options.toolkit, options.cacheDir)
       : null;
   const mergeLock = options.mergeLock ? createMergeLock(repo, options.lockDir) : undefined;
+  const squash = (pr: any) => api(`pulls/${pr.number}/merge`, { sha: pr.head.sha, merge_method: "squash" }, "PUT");
   return {
     api,
-    review,
-    verifyReview,
+    review: (pr, config, main) => checkReview(pr, config, main, false),
+    verifyReview: (pr, config, main) => checkReview(pr, config, main, true),
+    async descriptionSince(number) {
+      const [owner, name] = repo.split("/");
+      const result = JSON.parse(
+        gh(["api", "graphql", "--input", "-"], {
+          query:
+            "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){createdAt lastEditedAt}}}",
+          variables: { owner, name, number },
+        }),
+      );
+      const pr = result.data.repository.pullRequest;
+      return Date.parse(pr.lastEditedAt ?? pr.createdAt);
+    },
     cleanupReview: (number) => cleanupReviewSession(repo, number, sessionDir),
     reviewStatus: options.reviewStatus,
     report: options.report,
@@ -263,30 +270,14 @@ export function createIO(repo: string, folder: string, options: DeliveryOptions 
             const stderr = String((error as { stderr?: unknown })?.stderr ?? (error as Error)?.message ?? "");
             // GitHub GraphQL rejects enablePullRequestAutoMerge with "unstable status" or "clean status" right after
             // required checks pass or while a just-posted commit status settles: fall back to direct squash merge.
-            if (/in (?:unstable|clean) status/i.test(stderr)) {
-              try {
-                const merged = await api(
-                  `pulls/${pr.number}/merge`,
-                  { sha: pr.head.sha, merge_method: "squash" },
-                  "PUT",
-                );
-                if (merged?.merged) return;
-              } catch (mergeError) {
-                const msg = String(
-                  (mergeError as { stderr?: unknown })?.stderr ?? (mergeError as Error)?.message ?? "",
-                );
-                if (attempt < 2 && /Required status check|not mergeable|unstable|Base branch was modified/i.test(msg)) {
-                  await setTimeout(2_000);
-                  continue;
-                }
-                if (attempt === 2) throw mergeError;
-              }
-              if (attempt < 2) {
-                await setTimeout(2_000);
-                continue;
-              }
+            if (!/in (?:unstable|clean) status/i.test(stderr)) throw error;
+            try {
+              if ((await squash(pr))?.merged) return;
+            } catch (mergeError) {
+              if (attempt === 2) throw mergeError;
             }
-            throw error;
+            if (attempt === 2) throw error;
+            await setTimeout(2_000);
           }
         }
       },
@@ -310,7 +301,7 @@ export function createIO(repo: string, folder: string, options: DeliveryOptions 
         gh(["pr", "merge", number, "--repo", repo, "--squash", "--admin", "--match-head-commit", pr.head.sha]);
         return;
       }
-      const result = await api(`pulls/${pr.number}/merge`, { sha: pr.head.sha, merge_method: "squash" }, "PUT");
+      const result = await squash(pr);
       if (!result.merged) throw new Error("GitHub 没有接受合并");
     },
     async disableAuto(number) {

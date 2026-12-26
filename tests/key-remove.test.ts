@@ -39,6 +39,16 @@ test("a name `key new` allows can be revoked, and removal says whether it was th
   assert.equal((await request("/v1/events", longKey, "POST")).status, 401);
 });
 
+test("a pending channel poll stops immediately when the owner revokes its key", async () => {
+  const channel = hub.addKey("channel", "chat");
+  const waiting = request("/v1/cards/next?wait=50", channel);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal((await request("/v1/keys/channel/chat", owner, "DELETE")).status, 200);
+  const response = await waiting;
+  assert.equal(response.status, 401);
+  assert.deepEqual(await response.json(), { error: "密钥已失效" });
+});
+
 test("only the owner removes keys and pending work is refused immediately", async () => {
   assert.equal((await request("/v1/keys/worker/w1", source, "DELETE")).status, 401);
   const waiting = request("/v1/work?claim=pending&wait=50", worker);

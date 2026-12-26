@@ -3,7 +3,7 @@
 //   "channels": { "desktop": { "key": "…" } } in config.json
 //   "channels": { "desktop": { "name": "桌面通知" } } in rules.json
 import { execFile, spawnSync } from "node:child_process";
-import type { Card, ChannelContext } from "../../host/channels.ts";
+import { deliverCard, pendingCards, type Card, type ChannelContext } from "../../host/channels.ts";
 import { POWERSHELL, powershell } from "../../host/command.ts";
 
 const WORDS = "运行 agent-autoloop status 查看";
@@ -75,49 +75,29 @@ function show(title: string, kind: Card["kind"]) {
   });
 }
 
-export default async function desktop({ hub, log, signal }: ChannelContext) {
+export default async function desktop(channel: ChannelContext) {
   let available = false;
-  while (!signal.aborted) {
-    let card: Card | null;
-    try {
-      ({ card } = await hub.nextCard(50));
-    } catch (error) {
-      log(`连不上中台：${error}`);
-      await new Promise((resolve) => setTimeout(resolve, 10_000));
+  for await (const card of pendingCards(channel, "连不上中台：")) {
+    const { id, ref, title, rule, kind } = card;
+    if (ref) {
+      await deliverCard(channel, card, ref, `卡片 ${id} 的桌面通知更新没报回中台：`);
       continue;
     }
-    if (!card) continue;
-    // A notification is gone once shown: an update has nothing to do.
-    if (card.ref) {
-      try {
-        await hub.delivered(card.id, card.version, card.ref);
-      } catch (error) {
-        log(`卡片 ${card.id} 的桌面通知更新没报回中台：${error}`);
-      }
-      continue;
-    }
-    // A login task can start before the desktop does, so look again until it is there, but not after: on Windows looking
-    // is a PowerShell run that holds up this process, which is the hub's.
+    // A login task can start before the desktop does. Stop probing once it appears.
     available ||= hasDesktop();
     if (!available) {
-      try {
-        await hub.delivered(card.id, card.version, `skipped-${card.id}`);
-      } catch (error) {
-        log(`卡片 ${card.id} 跳过桌面通知的结果没报回中台：${error}`);
-      }
+      await deliverCard(channel, card, `skipped-${id}`, `卡片 ${id} 跳过桌面通知的结果没报回中台：`);
       continue;
     }
-    try {
-      await show(card.rule && card.rule !== card.title ? `${card.title}\n来源：${card.rule}` : card.title, card.kind);
-    } catch (error) {
-      log(`卡片 ${card.id} 的桌面通知没发出：${error}`);
-      await hub.failed(card.id, card.version, String(error)).catch(() => {});
-      continue;
-    }
-    try {
-      await hub.delivered(card.id, card.version, `shown-${card.id}`);
-    } catch (error) {
-      log(`卡片 ${card.id} 已发出，但送达结果没报回中台：${error}`);
-    }
+    await deliverCard(
+      channel,
+      card,
+      async () => {
+        await show(rule && rule !== title ? `${title}\n来源：${rule}` : title, kind);
+        return `shown-${id}`;
+      },
+      `卡片 ${id} 已发出，但送达结果没报回中台：`,
+      `卡片 ${id} 的桌面通知没发出：`,
+    );
   }
 }

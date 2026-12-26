@@ -312,3 +312,18 @@ test("--help and -h on their own say how to use it", async () => {
     assert.match(ran.stdout, /agent-autoloop init/);
   }
 });
+
+test("only declared commands and options can reach a handler", async () => {
+  for (const args of [["constructor"], ["key", "toString"], ["init", "--__proto__", "x", "--no-service"]]) {
+    const ran = await run(args);
+    assert.equal(ran.code, 1, args.join(" "));
+    assert.match(ran.stdout + ran.stderr, /agent-autoloop/);
+    assert.ok(!existsSync(ran.home));
+  }
+});
+
+test("resolve reads a help flag after the card as part of its result", async () => {
+  const ran = await run(["resolve", "8", "--help", "已核实"]);
+  assert.equal(ran.code, 1);
+  assert.match(ran.stderr, /先运行 agent-autoloop init/);
+});

@@ -1,9 +1,9 @@
 // What this machine is in the system: config.json, private to its owner. On a machine that runs everything it has all
 // of these; a machine that only does work has the hub's address and a worker's key.
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { HOME } from "./home.ts";
-import { privateDirectory } from "./files.ts";
+import { privateDirectory, writePrivate } from "./files.ts";
 
 export type ChannelConfig = { use?: string; key: string; [option: string]: unknown };
 export type Config = {
@@ -46,6 +46,5 @@ export function readConfig(): Config {
 
 export function writeConfig(config: Config) {
   privateDirectory(HOME);
-  writeFileSync(`${CONFIG_FILE}.tmp`, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
-  renameSync(`${CONFIG_FILE}.tmp`, CONFIG_FILE);
+  writePrivate(CONFIG_FILE, `${JSON.stringify(config, null, 2)}\n`);
 }

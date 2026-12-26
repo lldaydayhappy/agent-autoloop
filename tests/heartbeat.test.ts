@@ -209,6 +209,30 @@ test("a run's lease deadline is set only while its worker is near enough to reac
   assert.equal(lease()!.at, hub.now);
 });
 
+test("a sweep acts strictly after the lease and offline limits, even before the rounded alarm", () => {
+  const active = new Hub();
+  const run = inHand(active, 1);
+  active.now += LEASE;
+  active.act("heartbeat", "w1", []);
+  active.act("sweep");
+  assert.equal(active.state(run), "claimed");
+  active.now += 0.5;
+  active.act("sweep");
+  assert.equal(active.state(run), "unknown");
+
+  const away = new Hub();
+  inHand(away, 1);
+  away.now += OFFLINE;
+  away.act("sweep");
+  assert.deepEqual(rows(away.view, "cards"), []);
+  away.now += 0.5;
+  away.act("sweep");
+  assert.deepEqual(
+    rows(away.view, "cards").map((card) => card.key),
+    ["worker:w1:offline:never"],
+  );
+});
+
 test("a worker away a few minutes and back with the run in hand was never in doubt", () => {
   for (const away of [30 * SECOND, 4 * MINUTE, 9 * MINUTE]) {
     const hub = new Hub();

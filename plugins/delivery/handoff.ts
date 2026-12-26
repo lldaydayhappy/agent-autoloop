@@ -66,13 +66,13 @@ function carried(timers: Timer[], head: string, kept: Kept = {}) {
   return count;
 }
 
+function timer(count: RetryState, now: number) {
+  return { key: retryKey, at: new Date(now + retryInterval).toISOString(), about: JSON.stringify(count) };
+}
+
 /** A full check still going isn't a failed try: look again in a minute with the counts as they were. */
 export function waitHandoff(timers: Timer[], head: string, now = Date.now(), kept?: Kept) {
-  return {
-    key: retryKey,
-    at: new Date(now + retryInterval).toISOString(),
-    about: JSON.stringify(carried(timers, head, kept)),
-  };
+  return timer(carried(timers, head, kept), now);
 }
 
 export function retryHandoff(
@@ -87,8 +87,7 @@ export function retryHandoff(
   const kind = hiccup ? "github" : "execution";
   const limit = hiccup ? 60 : 5;
   count[kind] = Math.min(count[kind] + 1, limit);
-  if (count[kind] === limit && canReturn) return null;
-  return { key: retryKey, at: new Date(now + retryInterval).toISOString(), about: JSON.stringify(count) };
+  return count[kind] === limit && canReturn ? null : timer(count, now);
 }
 
 export function runHook(program: string, data: object, timeout: number) {

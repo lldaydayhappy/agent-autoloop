@@ -38,7 +38,9 @@ import { at, setup } from "./helpers.ts";
 import { render } from "../plugins/feishu/channel.ts";
 import { formatWhy } from "../cli/why.ts";
 
-setup("cards");
+// Importing a renderer must not bind the runtime to the caller's installation before setup.
+const testHome = setup("cards");
+assert.equal((await import("../host/home.ts")).HOME, testHome);
 const { ingest } = await import("./hub.ts");
 const { cancel, claimNext, execute, finish, heartbeat, started, sweep, why } = await import("./hub.ts");
 const { answer, resolve, nextCard, delivered, failed, tell, cardByToken, getView, stateOf } = await import("./hub.ts");
@@ -407,6 +409,7 @@ test("a run may resolve only what it was given to check, and a bad id doesn't sp
       resolve: [
         { card: mine, reason: "原站恢复了" },
         { card: elsewhere, reason: "越界" },
+        { card: mine, reason: "重复处理不能覆盖第一次的结果" },
         { card: 9999, reason: "没这张" },
       ],
     },
@@ -414,11 +417,11 @@ test("a run may resolve only what it was given to check, and a bad id doesn't sp
   );
   assert.deepEqual(
     receipt.rejected.map((r) => r.card),
-    [elsewhere, 9999],
+    [elsewhere, mine, 9999],
   );
   assert.deepEqual(
     receipt.rejected.map((r) => r.reason),
-    ["不在本轮核对范围", "不在本轮核对范围"],
+    ["不在本轮核对范围", "不在本轮核对范围", "不在本轮核对范围"],
   );
   assert.equal(one<{ state: string }>("SELECT state FROM runs WHERE id = ?", [job.run])!.state, "done");
   assert.deepEqual([card(mine).state, card(mine).result], ["closed", "原站恢复了"]);

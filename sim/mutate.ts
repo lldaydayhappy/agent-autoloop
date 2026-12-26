@@ -5,39 +5,40 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const edits: [string, string, string, string][] = [
-  ["event-duplicate", "decide.ts", "if (existing) {", "if (false && existing) {"],
-  ["source-boundary", "decide.ts", "rule.when.source === source", "true"],
-  ["parallel-lane", "decide.ts", 'id, rule.parallel ? event.subject : "")', 'id, "")'],
-  ["session-in-use", "decide.ts", "going.some((other) => (other.session ?? other.resume) === session)", "false"],
-  ["resume-after-stop", "decide.ts", 'last?.state !== "cancelled" && ', ""],
-  ["group-capacity", "decide.ts", "claimed.filter((other) => other.grp === run.grp).length <", "0 <"],
-  ["lane-exclusion", "decide.ts", "!claimed.some((other) => other.grp === run.grp && other.lane === run.lane)", "true"],
-  ["worker-boundary", "decide.ts", "!agents.includes(agent)", "false"],
-  ["retry-delay", "decide.ts", "5 * MINUTE * 2 ** (attempts - 1)", "0 * MINUTE * 2 ** (attempts - 1)"],
+  ["event-duplicate", "events.ts", "if (existing) {", "if (false && existing) {"],
+  ["source-boundary", "events.ts", "rule.when.source === source", "true"],
+  ["parallel-lane", "events.ts", 'id, rule.parallel ? subject : "")', 'id, "")'],
+  ["session-in-use", "runs.ts", "going.some((other) => (other.session ?? other.resume) === session)", "false"],
+  ["resume-after-stop", "runs.ts", 'last?.state !== "cancelled" && ', ""],
+  ["group-capacity", "runs.ts", "group.length <", "0 <"],
+  ["lane-exclusion", "runs.ts", "!group.some((other) => other.lane === run.lane)", "true"],
+  ["worker-boundary", "runs.ts", "!agents.includes(agent)", "false"],
+  ["retry-delay", "runs.ts", "5 * MINUTE * 2 ** (attempts - 1)", "0 * MINUTE * 2 ** (attempts - 1)"],
   [
     "receipt-replay",
-    "decide.ts",
+    "runs.ts",
     "if (prior && prior.last_issued !== null &&",
     "if (false && prior && prior.last_issued !== null &&",
   ],
-  ["receipt-conflict", "decide.ts", "if (prior.last_result !== hash)", "if (false)"],
-  ["run-capability", "decide.ts", 'credential(draft.env, "run", id, run.issued) !== token', "false"],
-  ["answer-first", "decide.ts", 'if (card.state !== "open")', "if (false)"],
-  ["answer-person", "decide.ts", 'if (allowed && !allowed.includes(given.by ?? ""))', "if (false)"],
-  ["answer-message", "decide.ts", "if (!delivery?.ref || delivery.ref !== given.ref)", "if (false)"],
+  ["receipt-conflict", "runs.ts", "if (prior.last_result !== hash)", "if (false)"],
+  ["run-capability", "runs.ts", 'credential(draft.env, "run", id, run.issued) !== token', "false"],
+  ["answer-first", "events.ts", 'if (card.state !== "open")', "if (false)"],
+  ["resolve-first", "cards.ts", 'if (card.state !== "open")', "if (false)"],
+  ["answer-person", "events.ts", 'if (allowed && !allowed.includes(given.by ?? ""))', "if (false)"],
+  ["answer-message", "events.ts", "if (!delivery?.ref || delivery.ref !== given.ref)", "if (false)"],
   [
     "answer-wakeup",
-    "decide.ts",
+    "events.ts",
     "if (rule) enqueue(draft, rule, eventId, card.lane,",
     "if (false) enqueue(draft, rule, eventId, card.lane,",
   ],
-  ["quiet-delivery", "decide.ts", "if (card.quiet ||", "if (false ||"],
-  ["delivery-lease", "decide.ts", "not_before: iso(now + MINUTE)", "not_before: iso(now)"],
-  ["delivery-version", "decide.ts", "version: Math.max(delivery.version, version)", "version: version"],
-  ["timer-fire", "decide.ts", "Date.parse(timer.at) <= now", "Date.parse(timer.at) > now"],
+  ["quiet-delivery", "cards.ts", "if (card.quiet ||", "if (false ||"],
+  ["delivery-lease", "cards.ts", "not_before: iso(now + MINUTE)", "not_before: iso(now)"],
+  ["delivery-version", "cards.ts", "version: Math.max(delivery.version, version)", "version: version"],
+  ["timer-fire", "schedule.ts", "Date.parse(timer.at) <= now", "Date.parse(timer.at) > now"],
   [
     "cron-latest",
-    "decide.ts",
+    "schedule.ts",
     "latestBefore(cron, Date.parse(schedule.next_at), now, timezone)",
     "Date.parse(schedule.next_at)",
   ],
@@ -72,6 +73,9 @@ export function mutate() {
   // An inherited test-runner context bypasses the child CLI's test selection.
   const env = { ...process.env };
   delete env.NODE_TEST_CONTEXT;
+  // Isolate even an accidental import of the runtime before a test installs its own fixture.
+  env.AGENT_AUTOLOOP_HOME = join(folder, ".test-home");
+  delete env.AGENT_AUTOLOOP_RULES;
   const run = () =>
     spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", "--test", "--test-reporter=tap", ...tests], {
       cwd: folder,

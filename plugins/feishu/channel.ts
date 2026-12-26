@@ -5,7 +5,7 @@
 //   "channels": { "feishu": { "name": "飞书", "answerers": ["ou_xxx"] } } in rules.json: who may answer.
 import { execFile, spawn } from "node:child_process";
 import { setTimeout as wait } from "node:timers/promises";
-import type { Card, ChannelContext } from "../../host/channels.ts";
+import { deliverCard, pendingCards, type Card, type ChannelContext } from "../../host/channels.ts";
 import { eachLine } from "../../host/lines.ts";
 import { commandLine } from "../../host/command.ts";
 import { fit } from "../../worker/contract.ts";
@@ -133,7 +133,8 @@ export function render(card: Card) {
   };
 }
 
-export default async function feishu({ hub, options, log, signal }: ChannelContext) {
+export default async function feishu(channel: ChannelContext) {
+  const { hub, options, log, signal } = channel;
   const program = (options.lark as string | undefined) ?? "lark-cli";
   const lark = async (args: string[], input?: string) => {
     const ran = await new Promise<{ failure?: Error; stdout: string; stderr: string }>((resolve) => {
@@ -179,18 +180,9 @@ export default async function feishu({ hub, options, log, signal }: ChannelConte
   }
 
   async function deliver() {
-    while (!signal.aborted) {
-      let card: Card | null;
-      try {
-        ({ card } = await hub.nextCard(50));
-      } catch (error) {
-        log(`couldn't reach the hub: ${error}`);
-        await new Promise((resolve) => setTimeout(resolve, 10_000));
-        continue;
-      }
-      if (!card) continue;
-      let ref = card.ref;
-      try {
+    for await (const card of pendingCards(channel)) {
+      await deliverCard(channel, card, async () => {
+        const ref = card.ref;
         const content = JSON.stringify(render(card));
         if (ref) {
           try {
@@ -204,18 +196,11 @@ export default async function feishu({ hub, options, log, signal }: ChannelConte
             log(`card ${card.id}: couldn't update ${ref} (${error}); sending it again`);
             await sendMessage(`agent-autoloop-card-${card.id}-v${card.version}`, content);
           }
-          // The key is the card alone, not its version: a report that got lost must not make a second message.
-        } else ref = await sendMessage(`agent-autoloop-card-${card.id}`, content);
-      } catch (error) {
-        log(`card ${card.id} not sent: ${error}`);
-        await hub.failed(card.id, card.version, String(error)).catch(() => {});
-        continue;
-      }
-      try {
-        await hub.delivered(card.id, card.version, ref);
-      } catch (error) {
-        log(`card ${card.id} sent, but the delivery receipt wasn't reported: ${error}`);
-      }
+          return ref;
+        }
+        // The key is the card alone, not its version: a lost acknowledgement must not make a second message.
+        return sendMessage(`agent-autoloop-card-${card.id}`, content);
+      });
     }
   }
 
